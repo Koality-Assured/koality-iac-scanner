@@ -24,7 +24,11 @@ from iac_scanner.paths import PathSecurityError
 def _write_output(path_arg: str | None, content: str) -> None:
     """Write deterministic LF UTF-8 output to file path or stdout."""
     if path_arg is None or path_arg == "-":
-        sys.stdout.write(content)
+        if hasattr(sys.stdout, "buffer"):
+            sys.stdout.buffer.write(content.encode("utf-8"))
+            sys.stdout.buffer.flush()
+        else:
+            sys.stdout.write(content)
         return
     out_path = Path(path_arg)
     out_path.parent.mkdir(parents=True, exist_ok=True)

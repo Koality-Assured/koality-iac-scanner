@@ -108,6 +108,26 @@ def test_parse_tf_json_rejects_non_object_root() -> None:
         parse_tf_json_text("[]", "bad.tf.json")
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '{"resource": {"aws_s3_bucket": {"a": {}}}, "resource": {"aws_s3_bucket": {"b": {}}}}',
+        '{"resource": {"aws_s3_bucket": {"dup": {"bucket": "a"}, "dup": {"bucket": "b"}}}}',
+        '{"resource": {"aws_s3_bucket": {"dup": {"bucket": "a"}, "\\u0064up": {"bucket": "b"}}}}',
+    ],
+)
+def test_parse_tf_json_rejects_duplicate_keys(payload: str) -> None:
+    with pytest.raises(ParseError, match="Duplicate JSON object key"):
+        parse_tf_json_text(payload, "dup.tf.json")
+
+
+def test_parse_tf_json_rejects_excessive_nesting() -> None:
+    depth = 1500
+    payload = '{"a":' * depth + "1" + "}" * depth
+    with pytest.raises(ParseError, match="malformed JSON|excessive JSON nesting"):
+        parse_tf_json_text(payload, "deep.tf.json")
+
+
 def test_duplicate_resource_address_raises(tmp_path: Path) -> None:
     (tmp_path / "a.tf").write_text(
         'resource "aws_s3_bucket" "dup" { bucket = "a" }\n', encoding="utf-8"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.resources
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,7 +18,10 @@ from iac_scanner.paths import (
 
 MANIFEST_FILENAME = "manifest.json"
 SHA256SUMS_FILENAME = "SHA256SUMS"
+RULES_FILENAME = "rules.json"
 DEFAULT_PACK_NAME = "empty-pack"
+_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 
 
 class PackError(ValueError):
@@ -43,15 +47,25 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _verify_sha256sums_file(pack_dir: Path) -> None:
+def _validate_sha256_hex(digest: object, label: str) -> str:
+    """Validate that a checksum value is a 64-character hexadecimal SHA-256 digest."""
+    if not isinstance(digest, str) or not _SHA256_HEX_RE.fullmatch(digest):
+        raise PackError(f"Invalid SHA-256 hex digest declared for {label}")
+    return digest.lower()
+
+
+def _verify_sha256sums_file(pack_dir: Path, required_files: set[str]) -> None:
     sums_path = pack_dir / SHA256SUMS_FILENAME
-    if not sums_path.exists():
-        return
+    if not sums_path.is_file():
+        raise PackError(
+            f"Rule pack missing required {SHA256SUMS_FILENAME}: {sums_path}"
+        )
     try:
         lines = sums_path.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError) as exc:
         raise PackError(f"Failed to read {SHA256SUMS_FILENAME}: {exc}") from exc
 
+    covered: set[str] = set()
     for lineno, raw_line in enumerate(lines, start=1):
         line = raw_line.strip()
         if not line:
@@ -61,8 +75,14 @@ def _verify_sha256sums_file(pack_dir: Path) -> None:
             raise PackError(
                 f"Malformed line {lineno} in {SHA256SUMS_FILENAME}: {raw_line!r}"
             )
-        expected_hash, raw_rel = parts
-        rel_path = validate_relative_posix_path(raw_rel.lstrip("*"))
+        expected_hash = _validate_sha256_hex(
+            parts[0], f"{SHA256SUMS_FILENAME}:{lineno}"
+        )
+        rel_path = validate_relative_posix_path(parts[1].lstrip("*"))
+        if rel_path in covered:
+            raise PackError(
+                f"Duplicate checksum entry for {rel_path!r} in {SHA256SUMS_FILENAME}"
+            )
         target = pack_dir / rel_path
         normalize_relative_posix_path(target, pack_dir)
         if not target.is_file():
@@ -70,10 +90,20 @@ def _verify_sha256sums_file(pack_dir: Path) -> None:
                 f"Checksum target listed in {SHA256SUMS_FILENAME} not found: {rel_path}"
             )
         actual_hash = _sha256_file(target)
-        if actual_hash != expected_hash.lower():
+        if actual_hash != expected_hash:
             raise PackError(
                 f"SHA-256 mismatch for {rel_path}: expected {expected_hash}, got {actual_hash}"
             )
+        covered.add(rel_path)
+
+    if not covered:
+        raise PackError(f"{SHA256SUMS_FILENAME} is empty: {sums_path}")
+
+    missing = sorted(required_files - covered)
+    if missing:
+        raise PackError(
+            f"{SHA256SUMS_FILENAME} is missing required entries: {', '.join(missing)}"
+        )
 
 
 def default_empty_pack_dir() -> Path:
@@ -95,9 +125,9 @@ def default_empty_pack_dir() -> Path:
 
 
 def validate_pack_source_arg(pack_arg: str) -> Path:
-    """Reject remote pack URLs and return a local filesystem Path."""
-    lowered = pack_arg.strip().lower()
-    if lowered.startswith(("http://", "https://", "git://", "ssh://", "ftp://")):
+    """Reject URI-scheme pack sources and return a local filesystem Path."""
+    stripped = pack_arg.strip()
+    if _URI_SCHEME_RE.match(stripped):
         raise PackError(f"Remote rule packs are not supported: {pack_arg!r}")
     return Path(pack_arg)
 
@@ -134,21 +164,25 @@ def load_rule_pack(pack_dir: Path) -> RulePack:
     if not isinstance(checksums, dict):
         raise PackError("Rule pack manifest missing 'checksums' object")
 
-    for raw_rel, expected_hash in checksums.items():
+    required_sums: set[str] = {MANIFEST_FILENAME}
+    if (pack_dir / RULES_FILENAME).is_file():
+        required_sums.add(RULES_FILENAME)
+
+    for raw_rel, raw_expected in checksums.items():
         rel_path = validate_relative_posix_path(raw_rel)
-        if not isinstance(expected_hash, str) or len(expected_hash) != 64:
-            raise PackError(f"Invalid SHA-256 digest declared for {rel_path}")
+        expected_hash = _validate_sha256_hex(raw_expected, rel_path)
         target = pack_dir / rel_path
         normalize_relative_posix_path(target, pack_dir)
         if not target.is_file():
             raise PackError(f"Rule pack file listed in checksums not found: {rel_path}")
         actual_hash = _sha256_file(target)
-        if actual_hash != expected_hash.lower():
+        if actual_hash != expected_hash:
             raise PackError(
                 f"SHA-256 mismatch for {rel_path}: expected {expected_hash}, got {actual_hash}"
             )
+        required_sums.add(rel_path)
 
-    _verify_sha256sums_file(pack_dir)
+    _verify_sha256sums_file(pack_dir, required_sums)
 
     if rules_raw:
         raise PackError(

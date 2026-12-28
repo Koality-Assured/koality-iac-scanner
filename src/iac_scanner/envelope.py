@@ -286,7 +286,7 @@ def validate_envelope(
     data: Any,
     schema: dict[str, Any] | None = None,
 ) -> list[str]:
-    """Validate an envelope object against the vendored v0 schema.
+    """Validate an envelope object against the vendored v0 schema and cross-field rules.
 
     Returns a sorted list of human-readable validation error strings (empty if valid).
     """
@@ -298,4 +298,25 @@ def validate_envelope(
     for err in validator.iter_errors(data):
         json_path = ".".join(str(part) for part in err.absolute_path) or "$"
         errors.append(f"{json_path}: {err.message}")
+
+    if isinstance(data, dict) and isinstance(data.get("findings"), list):
+        for idx, finding in enumerate(data["findings"]):
+            if not isinstance(finding, dict):
+                continue
+            loc = finding.get("location")
+            if not isinstance(loc, dict):
+                continue
+            start_line = loc.get("start_line")
+            end_line = loc.get("end_line")
+            if (
+                isinstance(start_line, int)
+                and not isinstance(start_line, bool)
+                and isinstance(end_line, int)
+                and not isinstance(end_line, bool)
+                and end_line < start_line
+            ):
+                errors.append(
+                    f"findings.{idx}.location: end_line ({end_line}) must be >= start_line ({start_line})"
+                )
+
     return sorted(errors)

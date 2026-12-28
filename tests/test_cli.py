@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import shutil
 import socket
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -121,6 +124,15 @@ def test_cli_exit_code_1_on_failing_rule(
                 "scan",
                 str(FIXTURES_DIR / "tf_basic"),
                 "--pack",
+                "s3://bucket/pack",
+            ],
+            2,
+        ),
+        (
+            [
+                "scan",
+                str(FIXTURES_DIR / "tf_basic"),
+                "--pack",
                 "https://example.com/pack",
             ],
             2,
@@ -138,6 +150,44 @@ def test_cli_exit_code_1_on_failing_rule(
 )
 def test_cli_exit_code_table(argv: list[str], expected_rc: int) -> None:
     assert cli.main(argv) == expected_rc
+
+
+def test_cli_subprocess_stdout_is_lf_and_matches_golden() -> None:
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "iac_scanner.cli",
+            "scan",
+            str(FIXTURES_DIR / "tf_basic"),
+            "--offline",
+        ],
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 0
+    assert proc.stderr == b""
+    assert b"\r\n" not in proc.stdout
+    golden_bytes = (GOLDEN_DIR / "empty_pack_envelope.json").read_bytes()
+    assert proc.stdout == golden_bytes
+
+
+def test_cli_exit_code_2_on_missing_sha256sums(tmp_path: Path) -> None:
+    from iac_scanner.pack import default_empty_pack_dir
+
+    pack_copy = tmp_path / "empty-pack"
+    shutil.copytree(default_empty_pack_dir(), pack_copy)
+    (pack_copy / "SHA256SUMS").unlink()
+    rc = cli.main(
+        [
+            "scan",
+            str(FIXTURES_DIR / "tf_basic"),
+            "--pack",
+            str(pack_copy),
+            "--offline",
+        ]
+    )
+    assert rc == 2
 
 
 def test_cli_performs_no_network_calls(

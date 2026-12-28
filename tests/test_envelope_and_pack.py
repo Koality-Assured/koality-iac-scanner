@@ -196,9 +196,109 @@ def test_tampered_pack_fails_checksum(tmp_path: Path) -> None:
         load_rule_pack(dst)
 
 
-def test_pack_rejects_remote_urls() -> None:
+def test_validate_envelope_rejects_end_line_before_start_line() -> None:
+    bad_finding = build_finding(
+        rule_id="KIAC-AWS-001",
+        rule_version="1.0.0",
+        severity="high",
+        status="fail",
+        location={"path": "main.tf", "start_line": 10, "end_line": 5},
+        pack_version="0.1.0",
+    )
+    bad_env = {
+        "engine": {"name": "koality-iac-scanner", "version": "0.1.0"},
+        "envelope_version": "0",
+        "findings": [bad_finding],
+        "pack": {"name": "empty-pack", "version": "0.1.0"},
+    }
+    errors = validate_envelope(bad_env)
+    assert any("end_line (5) must be >= start_line (10)" in e for e in errors)
+
+
+def test_pack_requires_sha256sums(tmp_path: Path) -> None:
+    dst = tmp_path / "empty-pack"
+    shutil.copytree(default_empty_pack_dir(), dst)
+    (dst / "SHA256SUMS").unlink()
+    with pytest.raises(PackError, match="missing required SHA256SUMS"):
+        load_rule_pack(dst)
+
+
+def test_pack_rejects_empty_sha256sums(tmp_path: Path) -> None:
+    dst = tmp_path / "empty-pack"
+    shutil.copytree(default_empty_pack_dir(), dst)
+    (dst / "SHA256SUMS").write_text("\n  \n", encoding="utf-8")
+    with pytest.raises(PackError, match="SHA256SUMS is empty"):
+        load_rule_pack(dst)
+
+
+def test_pack_rejects_partial_sha256sums(tmp_path: Path) -> None:
+    import hashlib
+
+    dst = tmp_path / "empty-pack"
+    shutil.copytree(default_empty_pack_dir(), dst)
+    manifest_sha = hashlib.sha256((dst / "manifest.json").read_bytes()).hexdigest()
+    (dst / "SHA256SUMS").write_text(
+        f"{manifest_sha}  manifest.json\n", encoding="utf-8"
+    )
+    with pytest.raises(PackError, match="missing required entries: rules.json"):
+        load_rule_pack(dst)
+
+
+def test_pack_rejects_duplicate_sha256sums_entry(tmp_path: Path) -> None:
+    import hashlib
+
+    dst = tmp_path / "empty-pack"
+    shutil.copytree(default_empty_pack_dir(), dst)
+    manifest_sha = hashlib.sha256((dst / "manifest.json").read_bytes()).hexdigest()
+    rules_sha = hashlib.sha256((dst / "rules.json").read_bytes()).hexdigest()
+    (dst / "SHA256SUMS").write_text(
+        f"{manifest_sha}  manifest.json\n"
+        f"{rules_sha}  rules.json\n"
+        f"{rules_sha}  rules.json\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(PackError, match="Duplicate checksum entry"):
+        load_rule_pack(dst)
+
+
+def test_pack_rejects_non_hex_checksum(tmp_path: Path) -> None:
+    dst = tmp_path / "empty-pack"
+    shutil.copytree(default_empty_pack_dir(), dst)
+    manifest = json.loads((dst / "manifest.json").read_text(encoding="utf-8"))
+    manifest["checksums"]["rules.json"] = "z" * 64
+    (dst / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(PackError, match="Invalid SHA-256 hex digest"):
+        load_rule_pack(dst)
+
+
+def test_pack_rejects_non_hex_sha256sums_line(tmp_path: Path) -> None:
+    dst = tmp_path / "empty-pack"
+    shutil.copytree(default_empty_pack_dir(), dst)
+    (dst / "SHA256SUMS").write_text(f"{'g' * 64}  manifest.json\n", encoding="utf-8")
+    with pytest.raises(PackError, match="Invalid SHA-256 hex digest"):
+        load_rule_pack(dst)
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "https://example.com/pack.tar.gz",
+        "http://example.com/pack",
+        "file:///etc/passwd",
+        "s3://bucket/pack",
+        "git+https://example.com/repo.git",
+        "ftp://example.com/pack",
+    ],
+)
+def test_pack_rejects_remote_urls(uri: str) -> None:
     with pytest.raises(PackError, match="Remote rule packs are not supported"):
-        validate_pack_source_arg("https://example.com/pack.tar.gz")
+        validate_pack_source_arg(uri)
+
+
+def test_pack_allows_windows_drive_path() -> None:
+    assert validate_pack_source_arg(r"C:\packs\empty-pack") == Path(
+        r"C:\packs\empty-pack"
+    )
 
 
 def test_pack_rejects_nonempty_rules_in_slice_0(tmp_path: Path) -> None:
@@ -214,6 +314,12 @@ def test_pack_rejects_nonempty_rules_in_slice_0(tmp_path: Path) -> None:
         "schema_version": "0",
         "version": "0.1.0",
     }
-    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    manifest_file = tmp_path / "manifest.json"
+    manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+    manifest_digest = hashlib.sha256(manifest_file.read_bytes()).hexdigest()
+    (tmp_path / "SHA256SUMS").write_text(
+        f"{manifest_digest}  manifest.json\n{digest}  rules.json\n",
+        encoding="utf-8",
+    )
     with pytest.raises(PackError, match="empty rule packs only"):
         load_rule_pack(tmp_path)
