@@ -33,6 +33,7 @@ _META_KEYS = frozenset(
     }
 )
 _SKIP_DIRS = frozenset({".git", ".terraform"})
+MAX_JSON_DEPTH = 512
 
 
 class ParseError(ValueError):
@@ -351,9 +352,39 @@ def parse_hcl_text(text: str, rel_path: str) -> list[Resource]:
     return _extract_resources_from_hcl(parsed, validated_path)
 
 
+def _check_json_depth(
+    text: str, rel_path: str, max_depth: int = MAX_JSON_DEPTH
+) -> None:
+    """Reject excessively nested JSON objects/arrays before parsing (OS-independent)."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+            if depth > max_depth:
+                raise ParseError(
+                    f"{rel_path}: excessive JSON nesting (exceeds max depth {max_depth})"
+                )
+        elif ch in "}]":
+            if depth > 0:
+                depth -= 1
+
+
 def parse_tf_json_text(text: str, rel_path: str) -> list[Resource]:
     """Parse Terraform .tf.json text strictly per RFC 8259 into normalized Resource objects."""
     validated_path = validate_relative_posix_path(rel_path)
+    _check_json_depth(text, validated_path)
     try:
         parsed = json.loads(
             text,
