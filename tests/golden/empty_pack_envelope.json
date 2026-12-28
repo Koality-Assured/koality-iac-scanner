@@ -1,0 +1,13 @@
+{
+  "engine": {
+    "name": "koality-iac-scanner",
+    "version": "0.1.0"
+  },
+  "envelope_version": "0",
+  "ext_iac_pack_version": "0.1.0",
+  "findings": [],
+  "pack": {
+    "name": "empty-pack",
+    "version": "0.1.0"
+  }
+}
