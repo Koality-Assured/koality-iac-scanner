@@ -301,16 +301,24 @@ def test_pack_allows_windows_drive_path() -> None:
     )
 
 
-def test_pack_rejects_nonempty_rules_in_slice_0(tmp_path: Path) -> None:
+def test_pack_rejects_unverified_extra_file(tmp_path: Path) -> None:
+    dst = tmp_path / "empty-pack"
+    shutil.copytree(default_empty_pack_dir(), dst)
+    (dst / "unverified.txt").write_text("sneaky\n", encoding="utf-8")
+    with pytest.raises(PackError, match="unverified files"):
+        load_rule_pack(dst)
+
+
+def test_pack_rejects_manifest_rules_mismatch(tmp_path: Path) -> None:
     import hashlib
 
     rules_file = tmp_path / "rules.json"
-    rules_file.write_text('[{"id": "KIAC-AWS-001"}]\n', encoding="utf-8")
+    rules_file.write_text("[]\n", encoding="utf-8")
     digest = hashlib.sha256(rules_file.read_bytes()).hexdigest()
     manifest = {
         "checksums": {"rules.json": digest},
         "name": "fake-pack",
-        "rules": [{"id": "KIAC-AWS-001"}],
+        "rules": ["KIAC-AWS-001"],
         "schema_version": "0",
         "version": "0.1.0",
     }
@@ -321,5 +329,5 @@ def test_pack_rejects_nonempty_rules_in_slice_0(tmp_path: Path) -> None:
         f"{manifest_digest}  manifest.json\n{digest}  rules.json\n",
         encoding="utf-8",
     )
-    with pytest.raises(PackError, match="empty rule packs only"):
+    with pytest.raises(PackError, match="does not match rules.json IDs"):
         load_rule_pack(tmp_path)

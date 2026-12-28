@@ -41,6 +41,7 @@ packages = ["src/iac_scanner"]
 [tool.hatch.build.targets.wheel.force-include]
 "schemas/findings-envelope-v0.schema.json" = "iac_scanner/schemas/findings-envelope-v0.schema.json"
 "packs/empty-pack" = "iac_scanner/packs/empty-pack"
+"packs/aws-terraform-v1" = "iac_scanner/packs/aws-terraform-v1"
 
 [tool.hatch.build.targets.sdist]
 include = [

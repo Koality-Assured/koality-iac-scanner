@@ -124,3 +124,83 @@ class FunctionRule:
                 f"Rule {self.id!r} returned invalid status {status!r}; expected one of {VALID_STATUSES}"
             )
         return status
+
+
+@runtime_checkable
+class ResourceRule(Protocol):
+    """Protocol for rules evaluated independently against each matching resource."""
+
+    id: str
+    provider: str
+    resource_types: tuple[str, ...]
+    severity: Severity
+    version: str
+
+    def evaluate_resource(self, resource: Resource) -> RuleStatus:
+        """Evaluate the rule against a single normalized resource."""
+
+    def evaluate_resources(
+        self, model: IaCModel
+    ) -> tuple[tuple[Resource, RuleStatus], ...]:
+        """Evaluate every matching resource in deterministic model order."""
+
+
+@dataclass(frozen=True)
+class DeclarativeRule:
+    """Immutable per-resource rule wrapping a pure evaluator callable.
+
+    Satisfies both ``ResourceRule`` (per-resource evaluation) and ``Rule``
+    (model-level summary evaluation with precedence ``fail > unknown > pass``).
+    """
+
+    id: str
+    provider: str
+    resource_types: tuple[str, ...]
+    severity: Severity
+    version: str
+    evaluator: Callable[[Resource], RuleStatus]
+    message: str = ""
+    title: str = ""
+    cis_control: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.id:
+            raise ValueError("Rule id must be non-empty")
+        if not self.provider:
+            raise ValueError("Rule provider must be non-empty")
+        if not self.resource_types:
+            raise ValueError("Rule resource_types must be non-empty")
+        if self.severity not in VALID_SEVERITIES:
+            raise ValueError(
+                f"Rule severity must be one of {VALID_SEVERITIES}, got {self.severity!r}"
+            )
+        if not self.version:
+            raise ValueError("Rule version must be non-empty")
+
+    def evaluate_resource(self, resource: Resource) -> RuleStatus:
+        """Evaluate this rule against a single resource."""
+        status = self.evaluator(resource)
+        if status not in VALID_STATUSES:
+            raise ValueError(
+                f"Rule {self.id!r} returned invalid status {status!r}; expected one of {VALID_STATUSES}"
+            )
+        return status
+
+    def evaluate_resources(
+        self, model: IaCModel
+    ) -> tuple[tuple[Resource, RuleStatus], ...]:
+        """Evaluate this rule against every matching resource in deterministic order."""
+        return tuple(
+            (resource, self.evaluate_resource(resource))
+            for resource in model.resources_of_types(self.resource_types)
+        )
+
+    def evaluate(self, model: IaCModel) -> RuleStatus:
+        """Model-level wrapper combining per-resource results (``fail > unknown > pass``)."""
+        saw_unknown = False
+        for _resource, status in self.evaluate_resources(model):
+            if status == "fail":
+                return "fail"
+            if status == "unknown":
+                saw_unknown = True
+        return "unknown" if saw_unknown else "pass"

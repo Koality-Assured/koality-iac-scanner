@@ -1,0 +1,23 @@
+{
+  "checksums": {
+    "CATALOG.md": "b731dab5b0f31529b12ec805ff4a4b7cb54594883deae58a537495a068ea088b",
+    "rules.json": "2058ac249cc180b7e50717504fc90e82cae4755293a80ac9fa8ee892ea1c0f14"
+  },
+  "name": "aws-terraform-v1",
+  "rules": [
+    "KIAC-AWS-001",
+    "KIAC-AWS-002",
+    "KIAC-AWS-003",
+    "KIAC-AWS-004",
+    "KIAC-AWS-005",
+    "KIAC-AWS-006",
+    "KIAC-AWS-007",
+    "KIAC-AWS-008",
+    "KIAC-AWS-009",
+    "KIAC-AWS-010",
+    "KIAC-AWS-011",
+    "KIAC-AWS-012"
+  ],
+  "schema_version": "0",
+  "version": "1.0.0"
+}

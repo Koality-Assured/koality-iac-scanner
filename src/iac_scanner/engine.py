@@ -12,10 +12,10 @@ from iac_scanner.envelope import (
     normalize_rfc3339_utc,
     validate_envelope,
 )
-from iac_scanner.models import IaCModel, Rule
+from iac_scanner.models import IaCModel, Resource, ResourceRule, Rule, RuleStatus
 from iac_scanner.pack import (
     RulePack,
-    default_empty_pack_dir,
+    default_pack_dir,
     load_rule_pack,
 )
 from iac_scanner.parsers.terraform import parse_terraform_directory
@@ -23,6 +23,19 @@ from iac_scanner.parsers.terraform import parse_terraform_directory
 EXIT_CLEAN = 0
 EXIT_FINDINGS = 1
 EXIT_ERROR = 2
+
+
+def evaluate_resource(
+    resource: Resource,
+    rules: tuple[ResourceRule, ...],
+) -> tuple[tuple[ResourceRule, RuleStatus], ...]:
+    """Evaluate applicable per-resource rules against a single ``resource``."""
+    results: list[tuple[ResourceRule, RuleStatus]] = []
+    for rule in sorted(rules, key=lambda r: (r.id, r.version)):
+        if resource.resource_type not in rule.resource_types:
+            continue
+        results.append((rule, rule.evaluate_resource(resource)))
+    return tuple(results)
 
 
 def evaluate_model(
@@ -35,6 +48,10 @@ def evaluate_model(
 ) -> tuple[dict[str, Any], int]:
     """Evaluate ``rules`` deterministically against ``model`` and emit a validated envelope.
 
+    ``ResourceRule`` instances are evaluated once per matching resource so multiple
+    resources of the same type each produce their own finding. Legacy model-level
+    ``Rule`` instances continue to evaluate once per model.
+
     ``fail`` outcomes emit findings and trigger exit code 1.
     ``unknown`` outcomes emit non-failing findings (confidence ``low``) and keep exit code 0.
     ``pass`` outcomes emit no failure finding.
@@ -45,6 +62,40 @@ def evaluate_model(
 
     ordered_rules = sorted(rules, key=lambda r: (r.id, r.version))
     for rule in ordered_rules:
+        if isinstance(rule, ResourceRule):
+            for target_res, status in rule.evaluate_resources(model):
+                if status == "pass":
+                    continue
+                if status not in ("fail", "unknown"):
+                    raise ValueError(
+                        f"Rule {rule.id!r} returned invalid status {status!r}"
+                    )
+                if status == "fail":
+                    has_failure = True
+                    confidence = "high"
+                else:
+                    confidence = "low"
+                location: dict[str, Any] = {
+                    "end_line": target_res.end_line,
+                    "path": target_res.file_path,
+                    "start_line": target_res.start_line,
+                }
+                findings.append(
+                    build_finding(
+                        rule_id=rule.id,
+                        rule_version=rule.version,
+                        severity=rule.severity,
+                        status=status,
+                        location=location,
+                        pack_version=pack_version,
+                        message=getattr(rule, "message", "") or f"{rule.id}: {status}",
+                        confidence=confidence,
+                        ingested_at=normalized_ingested,
+                        resource_address=target_res.address,
+                    )
+                )
+            continue
+
         status = rule.evaluate(model)
         if status == "pass":
             continue
@@ -54,7 +105,7 @@ def evaluate_model(
         matching = model.resources_of_types(rule.resource_types)
         if matching:
             target_res = matching[0]
-            location: dict[str, Any] = {
+            location = {
                 "end_line": target_res.end_line,
                 "path": target_res.file_path,
                 "start_line": target_res.start_line,
@@ -115,9 +166,7 @@ def scan_directory(
     resolved_pack = (
         pack
         if pack is not None
-        else load_rule_pack(
-            pack_path if pack_path is not None else default_empty_pack_dir()
-        )
+        else load_rule_pack(pack_path if pack_path is not None else default_pack_dir())
     )
     model = parse_terraform_directory(target_dir)
     return evaluate_model(
