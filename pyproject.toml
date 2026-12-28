@@ -1,0 +1,70 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "koality-iac-scanner"
+dynamic = ["version"]
+description = "Deterministic stable-ID IaC misconfiguration scanner with versioned rule packs."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [
+    { name = "Koality-Assured" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "jsonschema>=4.23,<5",
+    "python-hcl2>=8.3,<9",
+]
+
+[project.urls]
+Homepage = "https://github.com/Koality-Assured/koality-iac-scanner"
+Repository = "https://github.com/Koality-Assured/koality-iac-scanner"
+Issues = "https://github.com/Koality-Assured/koality-iac-scanner/issues"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.11",
+    "pip-audit>=2.7",
+]
+
+[project.scripts]
+koality-iac-scanner = "iac_scanner.cli:main"
+
+[tool.hatch.version]
+path = "src/iac_scanner/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/iac_scanner"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"schemas/findings-envelope-v0.schema.json" = "iac_scanner/schemas/findings-envelope-v0.schema.json"
+"packs/empty-pack" = "iac_scanner/packs/empty-pack"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/schemas",
+    "/packs",
+    "/tests",
+    "/README.md",
+    "/LICENSE",
+    "/pyproject.toml",
+]
+
+[tool.setuptools]
+packages = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "--tb=short"
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = ["E501"]
