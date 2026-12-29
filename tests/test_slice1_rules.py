@@ -1,4 +1,4 @@
-"""Slice 1 tests: 12 stable-ID KIAC-AWS-* rules (pass/fail/unknown), per-resource evaluation, and demo fixture."""
+"""Slice 1 tests: 50 stable-ID KIAC-AWS-* rules (pass/fail/unknown), per-resource evaluation, and demo fixture."""
 
 from __future__ import annotations
 
@@ -30,13 +30,13 @@ TESTS_DIR = Path(__file__).resolve().parent
 FIXTURES_DIR = TESTS_DIR / "fixtures"
 DEMO_DIR = FIXTURES_DIR / "tf_misconfigured_demo"
 
-EXPECTED_RULE_IDS = tuple(f"KIAC-AWS-{i:03d}" for i in range(1, 13))
+EXPECTED_RULE_IDS = tuple(f"KIAC-AWS-{i:03d}" for i in range(1, 51))
 
 
 def _rules_by_id() -> dict[str, DeclarativeRule]:
     pack = load_rule_pack(default_pack_dir())
     assert pack.name == "aws-terraform-v1"
-    assert pack.version == "1.0.0"
+    assert pack.version == "1.1.0"
     assert tuple(r.id for r in pack.rules) == EXPECTED_RULE_IDS
     result: dict[str, DeclarativeRule] = {}
     for rule in pack.rules:
@@ -814,7 +814,7 @@ def test_rule_pass_fail_unknown(
     assert direct == ((rule, expected),)
 
     envelope, rc = evaluate_model(
-        model, (rule,), pack_name="aws-terraform-v1", pack_version="1.0.0"
+        model, (rule,), pack_name="aws-terraform-v1", pack_version="1.1.0"
     )
     assert validate_envelope(envelope) == []
     if expected == "pass":
@@ -833,8 +833,10 @@ def test_rule_pass_fail_unknown(
 
 
 def test_every_rule_has_pass_fail_and_unknown_cases() -> None:
+    from test_slice1_extended_rules import EXTENDED_RULE_CASES
+
     seen: dict[str, set[str]] = {rid: set() for rid in EXPECTED_RULE_IDS}
-    for rule_id, expected, _case_name, _hcl in RULE_CASES:
+    for rule_id, expected, _case_name, _hcl in [*RULE_CASES, *EXTENDED_RULE_CASES]:
         seen[rule_id].add(expected)
     for rule_id in EXPECTED_RULE_IDS:
         assert seen[rule_id] == {"pass", "fail", "unknown"}, (
@@ -866,7 +868,7 @@ resource "aws_ebs_volume" "unknown_one" {
     rule = _rules_by_id()["KIAC-AWS-005"]
 
     envelope, rc = evaluate_model(
-        model, (rule,), pack_name="aws-terraform-v1", pack_version="1.0.0"
+        model, (rule,), pack_name="aws-terraform-v1", pack_version="1.1.0"
     )
     assert rc == EXIT_FINDINGS
     assert validate_envelope(envelope) == []
@@ -883,7 +885,7 @@ resource "aws_ebs_volume" "unknown_one" {
     assert len(finding_ids) == 3
 
 
-def test_misconfigured_demo_fixture_emits_all_12_findings_deterministically(
+def test_misconfigured_demo_fixture_emits_all_50_findings_deterministically(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def _deny_network(*_args: object, **_kwargs: object) -> None:
@@ -909,8 +911,8 @@ def test_misconfigured_demo_fixture_emits_all_12_findings_deterministically(
 
     envelope = strict_json_loads(proc_a.stdout.decode("utf-8"))
     assert validate_envelope(envelope) == []
-    assert envelope["pack"] == {"name": "aws-terraform-v1", "version": "1.0.0"}
-    assert envelope["ext_iac_pack_version"] == "1.0.0"
+    assert envelope["pack"] == {"name": "aws-terraform-v1", "version": "1.1.0"}
+    assert envelope["ext_iac_pack_version"] == "1.1.0"
 
     found_ids = sorted(f["rule_id"] for f in envelope["findings"])
     assert found_ids == list(EXPECTED_RULE_IDS)
@@ -1040,8 +1042,11 @@ def test_cli_exit_code_0_on_unknown_only_fixture(
     assert rc == EXIT_CLEAN
     parsed = strict_json_loads(out)
     assert validate_envelope(parsed) == []
-    assert len(parsed["findings"]) == 1
-    assert parsed["findings"][0]["ext_iac_status"] == "unknown"
+    assert {f["rule_id"] for f in parsed["findings"]} == {
+        "KIAC-AWS-005",
+        "KIAC-AWS-020",
+    }
+    assert all(f["ext_iac_status"] == "unknown" for f in parsed["findings"])
 
 
 # ---------------------------------------------------------------------------
@@ -1160,7 +1165,7 @@ def test_major3_minified_tf_json_distinct_finding_and_evidence_hashes(
 
     rule = _rules_by_id()["KIAC-AWS-005"]
     envelope, rc = evaluate_model(
-        model, (rule,), pack_name="aws-terraform-v1", pack_version="1.0.0"
+        model, (rule,), pack_name="aws-terraform-v1", pack_version="1.1.0"
     )
     assert rc == EXIT_FINDINGS
     assert validate_envelope(envelope) == []

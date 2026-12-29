@@ -20,19 +20,19 @@
 
 ---
 
-## Status: Slice 0 + Slice 1 POC Subset (12 / 40–60 Rules)
+## Status: Slice 0 + Slice 1 (50 Stable-ID Terraform Rules)
 
-This repository implements **Slice 0** and the **Slice 1 POC subset** of `koality-iac-scanner`:
+This repository implements **Slice 0** and **Slice 1** (`aws-terraform-v1` v1.1.0) of `koality-iac-scanner`:
 
 - **Terraform parse layer** for `.tf` (HCL2 via `python-hcl2`) and `.tf.json` (strict RFC 8259 JSON) into a normalized `Resource` model carrying `provider`, `resource_type`, `name`, `address`, `attributes`, `file_path` (relative POSIX, traversal-rejected), `start_line`, and `end_line`.
 - **Per-resource declarative rule engine**: `DeclarativeRule` / `ResourceRule` evaluate each matching resource independently (`pass` | `fail` | `unknown`) from validated JSON definitions with zero `eval`/`exec`. Multiple resources of the same type each produce their own finding.
-- **Versioned AWS Terraform rule pack (`aws-terraform-v1` v1.0.0)**: ships **12 stable-ID `KIAC-AWS-*` rules** (`KIAC-AWS-001`–`KIAC-AWS-012`) with SHA-256 manifest + strict directory verification — see the [Rule Catalog](packs/aws-terraform-v1/CATALOG.md). The empty Slice 0 pack remains available at [`packs/empty-pack/`](packs/empty-pack/) via `--pack`.
+- **Versioned AWS Terraform rule pack (`aws-terraform-v1` v1.1.0)**: ships **50 stable-ID `KIAC-AWS-*` rules** (`KIAC-AWS-001`–`KIAC-AWS-050`) with SHA-256 manifest + strict directory verification — see the [Rule Catalog](packs/aws-terraform-v1/CATALOG.md). Rules `001`–`012` preserve exact semantics and rule version `1.0.0` from pack `1.0.0`. The empty Slice 0 pack remains available at [`packs/empty-pack/`](packs/empty-pack/) via `--pack`.
 - **Shared findings envelope v0 emitter**: validates output against the vendored schema at [`schemas/findings-envelope-v0.schema.json`](schemas/findings-envelope-v0.schema.json) (`Koality-Assured/koality-findings-normalizer@fb3e585`), embeds the pack version in `pack` and `ext_iac_pack_version`, and emits deterministic SHA-256 `finding_id`, `evidence_hash`, and `ingested_at` (`1970-01-01T00:00:00Z` default).
-- **Strict RFC 8259 JSON & deterministic output**: sorted keys, 2-space indent, LF line endings, trailing newline, rejecting `NaN`/`Infinity`/`-Infinity`.
+- **Strict RFC 8259 JSON & deterministic output**: sorted keys, 2-space indent, LF line endings, trailing newline, rejecting `NaN`/`Infinity`/`-Infinity` and duplicate JSON keys.
 - **`koality-iac-scanner` CLI** (`scan` subcommand) with fixed exit codes (`0` clean, `1` findings at/above gate, `2` usage/parse error).
 - **No LLM calls and no network calls** anywhere in the scan path.
 
-Rule IDs use the `KIAC-` prefix and are **not** interchangeable with Checkov `CKV_*` or Trivy `AVD-*` IDs. Remaining Slice 1 rules, CloudFormation/Kubernetes parsers, engagement policy files, full compliance crosswalks, and container release automation are **not implemented yet** — see [Roadmap](#roadmap) below.
+Rule IDs use the `KIAC-` prefix and are **not** interchangeable with Checkov `CKV_*` or Trivy `AVD-*` IDs. Checkov/Trivy cross-run comparison is pending a runner with those binaries installed (see [Rule Catalog](packs/aws-terraform-v1/CATALOG.md)). CloudFormation/Kubernetes parsers, engagement policy files, full compliance crosswalks, and container release automation are **not implemented yet** — see [Roadmap](#roadmap) below.
 
 ## Install
 
@@ -46,7 +46,7 @@ python -m pip install -e ".[dev]"
 
 ## One-Command Demo
 
-Scan the synthetic deliberately misconfigured Terraform fixture (triggers all 12 `KIAC-AWS-*` rules, exits `1`):
+Scan the synthetic deliberately misconfigured Terraform fixture (triggers all 50 `KIAC-AWS-*` rules, exits `1`):
 
 ```bash
 koality-iac-scanner scan tests/fixtures/tf_misconfigured_demo --offline
@@ -104,7 +104,7 @@ pip-audit
 | Slice | Scope | Status |
 | --- | --- | --- |
 | Slice 0 | Terraform `.tf`/`.tf.json` parser, normalized `Resource` model, `Rule` protocol, empty checksum-verified pack, envelope v0 emitter, CLI, Dockerfile | **Implemented** |
-| Slice 1 | Terraform rule pack v1 (40–60 stable `KIAC-` rules seeded from CIS AWS v3.0) | **POC Subset (12/40–60)** |
+| Slice 1 | Terraform rule pack v1 (40–60 stable `KIAC-` rules seeded from CIS AWS v3.0) | **Implemented (50/40–60; Checkov/Trivy cross-run pending)** |
 | Slice 2 | CloudFormation YAML/JSON and Kubernetes manifest parsers | Planned |
 | Slice 3 | Per-engagement policy YAML (severity overrides, exclusions, suppressions with expiry) | Planned |
 | Slice 4 | Severity mapping and CIS compliance crosswalk catalog | Planned |
