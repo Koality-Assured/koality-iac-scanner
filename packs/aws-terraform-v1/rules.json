@@ -445,6 +445,7 @@
       "kind": "attr_lte",
       "params": {
         "max_value": 1,
+        "min_value": 1,
         "path": [
           "metadata_options",
           "http_put_response_hop_limit"
@@ -795,6 +796,7 @@
       "kind": "attr_lte",
       "params": {
         "max_value": 90,
+        "min_value": 1,
         "path": [
           "max_password_age"
         ]

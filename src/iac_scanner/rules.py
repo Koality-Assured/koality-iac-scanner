@@ -27,6 +27,8 @@ _HEREDOC_RE = re.compile(
 )
 _EXPRESSION_RE = re.compile(r"(?<!\$)(?:\$\$)*\$\{")
 _INT_RE = re.compile(r"\A-?[0-9]+\Z")
+_S3_BUCKET_ARN_RE = re.compile(r"\Aarn:aws(?:-[a-z0-9-]+)?:s3:::[^/*]+\Z")
+_S3_ALL_BUCKETS_RE = re.compile(r"\A(?:\*|arn:aws(?:-[a-z0-9-]+)?:s3:::\*)\Z")
 _MISSING = object()
 
 
@@ -103,7 +105,10 @@ def _coerce_int(value: Any) -> int | None:
     if isinstance(value, str):
         stripped = value.strip()
         if _INT_RE.fullmatch(stripped):
-            return int(stripped)
+            try:
+                return int(stripped)
+            except ValueError:
+                return None
     return None
 
 
@@ -303,6 +308,18 @@ def _eval_cidr_list(raw_cidrs: Any) -> tuple[bool, bool]:
     return has_open, has_unknown
 
 
+def _has_non_empty_sg_source(rule: dict[str, Any]) -> bool:
+    """Return True if an SG rule specifies a non-empty non-CIDR peer source."""
+    for list_key in ("security_groups", "prefix_list_ids"):
+        val = rule.get(list_key)
+        if isinstance(val, list) and len(val) > 0:
+            return True
+    src_sg = rule.get("source_security_group_id")
+    if isinstance(src_sg, str) and src_sg.strip():
+        return True
+    return _coerce_bool(rule.get("self")) is True
+
+
 def _eval_sg_ingress_rule(rule: Any, target_port: int) -> RuleStatus:
     """Evaluate a single security-group ingress rule dict against ``target_port``."""
     if not isinstance(rule, dict):
@@ -350,17 +367,7 @@ def _eval_sg_ingress_rule(rule: Any, target_port: int) -> RuleStatus:
     if has_cidr_attr:
         return "pass"
 
-    if (
-        any(
-            rule.get(alt) is not None
-            for alt in (
-                "security_groups",
-                "source_security_group_id",
-                "prefix_list_ids",
-            )
-        )
-        or _coerce_bool(rule.get("self")) is True
-    ):
+    if _has_non_empty_sg_source(rule):
         return "pass"
 
     return "unknown"
@@ -419,6 +426,14 @@ def _make_attr_threshold(
     threshold = params.get(key)
     if isinstance(threshold, bool) or not isinstance(threshold, int):
         raise RuleSchemaError(f"attr_{op} requires integer {key!r}")
+    lower_bound: int | None = None
+    if op == "lte" and "min_value" in params:
+        raw_min = params["min_value"]
+        if isinstance(raw_min, bool) or not isinstance(raw_min, int):
+            raise RuleSchemaError("attr_lte optional 'min_value' must be an integer")
+        if raw_min > threshold:
+            raise RuleSchemaError("attr_lte 'min_value' must be <= 'max_value'")
+        lower_bound = raw_min
     path = tuple(path_raw)
 
     def _eval(resource: Resource) -> RuleStatus:
@@ -435,7 +450,10 @@ def _make_attr_threshold(
             if op == "gte":
                 statuses.append("pass" if coerced >= threshold else "fail")
             else:
-                statuses.append("pass" if coerced <= threshold else "fail")
+                in_range = coerced <= threshold and (
+                    lower_bound is None or coerced >= lower_bound
+                )
+                statuses.append("pass" if in_range else "fail")
         return _combine_statuses(statuses)
 
     return _eval
@@ -463,10 +481,8 @@ def _make_attr_non_empty(params: dict[str, Any]) -> Callable[[Resource], RuleSta
         leaves = _walk_values(resource.attributes, path)
         statuses: list[RuleStatus] = []
         for leaf in leaves:
-            if leaf is _MISSING or _is_hcl_expression(leaf):
+            if leaf is _MISSING or leaf is None or _is_hcl_expression(leaf):
                 statuses.append("unknown")
-            elif leaf is None:
-                statuses.append("fail")
             elif isinstance(leaf, str):
                 statuses.append("pass" if leaf.strip() else "fail")
             elif isinstance(leaf, (list, dict)):
@@ -589,7 +605,7 @@ def _eval_sg_open_all_rule(rule: Any) -> RuleStatus:
         to_port = _coerce_int(rule.get("to_port"))
         if from_port is None or to_port is None or from_port > to_port:
             return "unknown"
-        if not (from_port == 0 and to_port == 65535):
+        if not (from_port <= 1 and to_port >= 65535):
             return "pass"
 
     has_cidr_attr = False
@@ -609,17 +625,7 @@ def _eval_sg_open_all_rule(rule: Any) -> RuleStatus:
     if has_cidr_attr:
         return "pass"
 
-    if (
-        any(
-            rule.get(alt) is not None
-            for alt in (
-                "security_groups",
-                "source_security_group_id",
-                "prefix_list_ids",
-            )
-        )
-        or _coerce_bool(rule.get("self")) is True
-    ):
+    if _has_non_empty_sg_source(rule):
         return "pass"
 
     return "unknown"
@@ -711,10 +717,14 @@ def _eval_nacl_ingress_rule(
         raw_cidr = rule.get(attr_name)
         if raw_cidr is None:
             continue
-        has_cidr_attr = True
-        if not isinstance(raw_cidr, str) or _is_hcl_expression(raw_cidr):
+        if (
+            not isinstance(raw_cidr, str)
+            or not raw_cidr.strip()
+            or _is_hcl_expression(raw_cidr)
+        ):
             has_unknown = True
             continue
+        has_cidr_attr = True
         if _is_wildcard_cidr(raw_cidr):
             has_open = True
 
@@ -882,6 +892,32 @@ def _make_iam_no_wildcard_resource(
     return _eval
 
 
+def _has_effective_condition(condition: Any) -> bool:
+    """Return True if an IAM Condition contains a non-empty operator and key/value."""
+    if not isinstance(condition, dict) or not condition:
+        return False
+    for op, body in condition.items():
+        if not isinstance(op, str) or not op.strip():
+            continue
+        if not isinstance(body, dict) or not body:
+            continue
+        for key, value in body.items():
+            if not isinstance(key, str) or not key.strip():
+                continue
+            if isinstance(value, bool) or isinstance(value, int):
+                return True
+            if isinstance(value, str) and value.strip():
+                return True
+            if isinstance(value, list) and len(value) > 0:
+                if any(
+                    isinstance(item, (bool, int))
+                    or (isinstance(item, str) and item.strip())
+                    for item in value
+                ):
+                    return True
+    return False
+
+
 def _make_iam_no_wildcard_principal(
     params: dict[str, Any],
 ) -> Callable[[Resource], RuleStatus]:
@@ -915,8 +951,7 @@ def _make_iam_no_wildcard_principal(
                 continue
             has_wildcard, has_unknown = _principal_has_wildcard(stmt["Principal"])
             if has_wildcard:
-                condition = stmt.get("Condition")
-                if isinstance(condition, dict) and len(condition) > 0:
+                if _has_effective_condition(stmt.get("Condition")):
                     statuses.append("pass")
                 else:
                     statuses.append("fail")
@@ -929,31 +964,68 @@ def _make_iam_no_wildcard_principal(
     return _eval
 
 
+def _principal_is_aws_wildcard(principal: Any) -> bool:
+    """Return True only for ``\"*\"`` or ``{\"AWS\": \"*\" | [..., \"*\"]}`` with all valid strings."""
+    if isinstance(principal, str):
+        return principal.strip() == "*"
+    if isinstance(principal, dict) and len(principal) == 1:
+        ((key, value),) = principal.items()
+        if not isinstance(key, str) or key.strip() != "AWS":
+            return False
+        if isinstance(value, str):
+            return value.strip() == "*"
+        if isinstance(value, list) and len(value) > 0:
+            return all(
+                isinstance(item, str) and item.strip() for item in value
+            ) and any(item.strip() == "*" for item in value)
+    return False
+
+
 def _action_covers_s3_all(action: Any) -> bool:
     if isinstance(action, str):
         return action.strip().lower() in ("*", "s3:*")
-    if isinstance(action, list):
-        return any(
-            isinstance(item, str) and item.strip().lower() in ("*", "s3:*")
-            for item in action
+    if isinstance(action, list) and len(action) > 0:
+        return all(isinstance(item, str) and item.strip() for item in action) and any(
+            item.strip().lower() in ("*", "s3:*") for item in action
         )
     return False
 
 
-def _condition_denies_secure_transport(condition: Any) -> bool:
-    if not isinstance(condition, dict):
+def _resource_covers_bucket_and_objects(res_field: Any) -> bool:
+    """Return True only if every Resource entry is a non-empty string covering both bucket and objects."""
+    if isinstance(res_field, str):
+        entries = [res_field.strip()] if res_field.strip() else []
+    elif isinstance(res_field, list) and len(res_field) > 0:
+        if not all(isinstance(item, str) and item.strip() for item in res_field):
+            return False
+        entries = [item.strip() for item in res_field]
+    else:
         return False
-    for cond_op, cond_body in condition.items():
-        if not isinstance(cond_op, str) or cond_op.strip().lower() != "bool":
-            continue
-        if not isinstance(cond_body, dict):
-            continue
-        for key, value in cond_body.items():
-            if not isinstance(key, str) or key.strip().lower() != "aws:securetransport":
-                continue
-            if _coerce_bool(value) is False:
-                return True
+
+    if not entries:
+        return False
+    entry_set = set(entries)
+    if any(_S3_ALL_BUCKETS_RE.fullmatch(entry) for entry in entry_set):
+        return True
+    for entry in entry_set:
+        if _S3_BUCKET_ARN_RE.fullmatch(entry) and f"{entry}/*" in entry_set:
+            return True
     return False
+
+
+def _condition_only_denies_secure_transport(condition: Any) -> bool:
+    """Return True only if Condition is exactly ``{\"Bool\": {\"aws:SecureTransport\": false}}``."""
+    if not isinstance(condition, dict) or len(condition) != 1:
+        return False
+    ((cond_op, cond_body),) = condition.items()
+    if not isinstance(cond_op, str) or cond_op.strip().lower() != "bool":
+        return False
+    if not isinstance(cond_body, dict) or len(cond_body) != 1:
+        return False
+    ((key, value),) = cond_body.items()
+    if not isinstance(key, str) or key.strip().lower() != "aws:securetransport":
+        return False
+    return _coerce_bool(value) is False
 
 
 def _make_s3_policy_denies_insecure_transport(
@@ -981,20 +1053,15 @@ def _make_s3_policy_denies_insecure_transport(
                 continue
             if effect.strip().lower() != "deny":
                 continue
-            if "Principal" not in stmt:
+            if any(k in stmt for k in ("NotAction", "NotResource", "NotPrincipal")):
                 continue
-            has_wildcard, _has_unk = _principal_has_wildcard(stmt["Principal"])
-            if not has_wildcard:
+            if not _principal_is_aws_wildcard(stmt.get("Principal")):
                 continue
             if not _action_covers_s3_all(stmt.get("Action")):
                 continue
-            res_field = stmt.get("Resource")
-            if not (
-                (isinstance(res_field, str) and res_field.strip())
-                or (isinstance(res_field, list) and len(res_field) > 0)
-            ):
+            if not _resource_covers_bucket_and_objects(stmt.get("Resource")):
                 continue
-            if _condition_denies_secure_transport(stmt.get("Condition")):
+            if _condition_only_denies_secure_transport(stmt.get("Condition")):
                 return "pass"
 
         return "unknown" if saw_unknown else "fail"

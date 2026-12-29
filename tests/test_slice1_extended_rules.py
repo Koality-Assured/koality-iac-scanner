@@ -68,7 +68,7 @@ EXTENDED_RULE_CASES: list[tuple[str, str, str, str]] = [
                 "Effect": "Deny",
                 "Principal": {"AWS": ["*"]},
                 "Action": ["s3:*"],
-                "Resource": "arn:aws:s3:::synthetic/*",
+                "Resource": ["arn:aws:s3:::synthetic", "arn:aws:s3:::synthetic/*"],
                 "Condition": {"Bool": {"aws:SecureTransport": false}}
               }]
             }
@@ -1660,3 +1660,245 @@ def test_new_check_edge_cases_and_hardening() -> None:
                     }
                 ]
             )
+
+
+def test_pr4_antagonistic_review_regressions() -> None:
+    rules = _rules_by_id()
+
+    # MAJOR-1: KIAC-AWS-013 s3_policy_denies_insecure_transport bypasses must fail.
+    s3_bypasses = [
+        (
+            "service_wildcard_principal",
+            '{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":{"Service":"*"},"Action":"s3:*","Resource":"*","Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}',
+        ),
+        (
+            "unknown_principal_sibling",
+            '{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":{"AWS":[123,"*"]},"Action":"s3:*","Resource":"*","Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}',
+        ),
+        (
+            "not_action_present",
+            '{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"s3:*","NotAction":"s3:ListBucket","Resource":"*","Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}',
+        ),
+        (
+            "not_resource_present",
+            '{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"s3:*","Resource":"*","NotResource":"arn:aws:s3:::synthetic/secret","Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}',
+        ),
+        (
+            "not_principal_present",
+            '{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","NotPrincipal":{"AWS":"arn:aws:iam::000000000000:root"},"Action":"s3:*","Resource":"*","Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}',
+        ),
+        (
+            "objects_only_resource",
+            '{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"s3:*","Resource":["arn:aws:s3:::synthetic/*"],"Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}',
+        ),
+        (
+            "bucket_only_resource",
+            '{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"s3:*","Resource":["arn:aws:s3:::synthetic"],"Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}',
+        ),
+        (
+            "non_string_resource_entry",
+            '{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"s3:*","Resource":[123,"*"],"Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}',
+        ),
+        (
+            "extra_condition_operator",
+            '{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"s3:*","Resource":"*","Condition":{"Bool":{"aws:SecureTransport":"false"},"IpAddress":{"aws:SourceIp":"203.0.113.0/24"}}}]}',
+        ),
+        (
+            "extra_bool_condition_key",
+            '{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"s3:*","Resource":"*","Condition":{"Bool":{"aws:SecureTransport":"false","aws:MultiFactorAuthPresent":"false"}}}]}',
+        ),
+        (
+            "non_string_action_sibling",
+            '{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":[123,"s3:*"],"Resource":"*","Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}',
+        ),
+    ]
+    for name, policy_json in s3_bypasses:
+        res = Resource(
+            provider="aws",
+            resource_type="aws_s3_bucket_policy",
+            name=name,
+            address=f"aws_s3_bucket_policy.{name}",
+            attributes={"policy": policy_json},
+            file_path="s3.tf",
+            start_line=1,
+            end_line=3,
+        )
+        assert rules["KIAC-AWS-013"].evaluate_resource(res) == "fail", name
+
+    # MAJOR-2: KIAC-AWS-034 empty/malformed Condition must not suppress wildcard Principal failure.
+    for cond_name, cond_json in (
+        ("empty_op_dict", '{"StringEquals":{}}'),
+        ("blank_op_key", '{"":{"aws:PrincipalOrgID":"o-0000000000"}}'),
+        ("non_dict_op_value", '{"Bool":"not-a-dict"}'),
+        ("blank_cond_key", '{"StringEquals":{"":"value"}}'),
+        ("empty_cond_value", '{"StringEquals":{"sts:ExternalId":""}}'),
+    ):
+        role = Resource(
+            provider="aws",
+            resource_type="aws_iam_role",
+            name=cond_name,
+            address=f"aws_iam_role.{cond_name}",
+            attributes={
+                "assume_role_policy": (
+                    '{"Version":"2012-10-17","Statement":[{'
+                    '"Effect":"Allow","Principal":"*","Action":"sts:AssumeRole",'
+                    f'"Condition":{cond_json}}}]}}'
+                )
+            },
+            file_path="iam.tf",
+            start_line=1,
+            end_line=3,
+        )
+        assert rules["KIAC-AWS-034"].evaluate_resource(role) == "fail", cond_name
+
+    # MAJOR-3: _coerce_int must handle >4300-digit strings without raising ValueError.
+    huge_int_db = Resource(
+        provider="aws",
+        resource_type="aws_db_instance",
+        name="huge",
+        address="aws_db_instance.huge",
+        attributes={"backup_retention_period": "9" * 5000},
+        file_path="db.tf",
+        start_line=1,
+        end_line=3,
+    )
+    assert rules["KIAC-AWS-042"].evaluate_resource(huge_int_db) == "unknown"
+
+    # MINOR-4: attr_non_empty treats explicit null as unknown (same as omitted).
+    null_kms = Resource(
+        provider="aws",
+        resource_type="aws_sns_topic",
+        name="null_kms",
+        address="aws_sns_topic.null_kms",
+        attributes={"kms_master_key_id": None},
+        file_path="sns.tf",
+        start_line=1,
+        end_line=3,
+    )
+    assert rules["KIAC-AWS-046"].evaluate_resource(null_kms) == "unknown"
+
+    # MINOR-5: KIAC-AWS-021 and KIAC-AWS-038 enforce min_value = 1 (0 and negative fail).
+    for hop_val in (0, -1):
+        inst = Resource(
+            provider="aws",
+            resource_type="aws_instance",
+            name=f"hop_{hop_val}",
+            address=f"aws_instance.hop_{hop_val}",
+            attributes={"metadata_options": {"http_put_response_hop_limit": hop_val}},
+            file_path="ec2.tf",
+            start_line=1,
+            end_line=3,
+        )
+        assert rules["KIAC-AWS-021"].evaluate_resource(inst) == "fail"
+
+    for age_val in (0, -30):
+        pol = Resource(
+            provider="aws",
+            resource_type="aws_iam_account_password_policy",
+            name=f"age_{age_val}",
+            address=f"aws_iam_account_password_policy.age_{age_val}",
+            attributes={"max_password_age": age_val},
+            file_path="iam.tf",
+            start_line=1,
+            end_line=3,
+        )
+        assert rules["KIAC-AWS-038"].evaluate_resource(pol) == "fail"
+
+    # MINOR-6: Empty security_groups = [] and cidr_block = "" must return unknown, not pass.
+    empty_sg_src = Resource(
+        provider="aws",
+        resource_type="aws_security_group",
+        name="empty_src",
+        address="aws_security_group.empty_src",
+        attributes={
+            "ingress": [
+                {
+                    "from_port": 22,
+                    "to_port": 22,
+                    "protocol": "tcp",
+                    "security_groups": [],
+                }
+            ]
+        },
+        file_path="sg.tf",
+        start_line=1,
+        end_line=3,
+    )
+    assert rules["KIAC-AWS-006"].evaluate_resource(empty_sg_src) == "unknown"
+
+    empty_src_id = Resource(
+        provider="aws",
+        resource_type="aws_security_group_rule",
+        name="empty_src_id",
+        address="aws_security_group_rule.empty_src_id",
+        attributes={
+            "type": "ingress",
+            "from_port": 0,
+            "to_port": 0,
+            "protocol": "-1",
+            "source_security_group_id": "",
+        },
+        file_path="sg.tf",
+        start_line=1,
+        end_line=3,
+    )
+    assert rules["KIAC-AWS-025"].evaluate_resource(empty_src_id) == "unknown"
+
+    empty_nacl_cidr = Resource(
+        provider="aws",
+        resource_type="aws_network_acl",
+        name="empty_cidr",
+        address="aws_network_acl.empty_cidr",
+        attributes={
+            "ingress": [
+                {
+                    "protocol": "tcp",
+                    "action": "allow",
+                    "from_port": 22,
+                    "to_port": 22,
+                    "cidr_block": "",
+                }
+            ]
+        },
+        file_path="nacl.tf",
+        start_line=1,
+        end_line=3,
+    )
+    assert rules["KIAC-AWS-026"].evaluate_resource(empty_nacl_cidr) == "unknown"
+
+    # MINOR-7: sg_no_open_all_ingress catches port range 1..65535.
+    range_1_65535 = Resource(
+        provider="aws",
+        resource_type="aws_security_group_rule",
+        name="all_1_65535",
+        address="aws_security_group_rule.all_1_65535",
+        attributes={
+            "type": "ingress",
+            "from_port": 1,
+            "to_port": 65535,
+            "protocol": "tcp",
+            "cidr_blocks": ["0.0.0.0/0"],
+        },
+        file_path="sg.tf",
+        start_line=1,
+        end_line=3,
+    )
+    assert rules["KIAC-AWS-025"].evaluate_resource(range_1_65535) == "fail"
+
+    # Schema validation rejects invalid optional min_value on attr_lte.
+    with pytest.raises(RuleSchemaError):
+        compile_declarative_rules(
+            [
+                {
+                    "check": {
+                        "kind": "attr_lte",
+                        "params": {"path": ["a"], "max_value": 1, "min_value": 5},
+                    },
+                    "id": "KIAC-AWS-998",
+                    "provider": "aws",
+                    "resource_types": ["aws_instance"],
+                    "severity": "medium",
+                    "version": "1.0.0",
+                }
+            ]
+        )
