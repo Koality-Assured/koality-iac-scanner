@@ -161,6 +161,19 @@ def evaluate_model(
     return envelope, EXIT_FINDINGS if has_failure else EXIT_CLEAN
 
 
+def _detect_model_dialects(model: IaCModel) -> set[str]:
+    """Identify which IaC dialects are represented in ``model.resources``."""
+    dialects: set[str] = set()
+    for res in model.resources:
+        if res.provider == "kubernetes":
+            dialects.add("kubernetes")
+        elif "::" in res.resource_type:
+            dialects.add("cloudformation")
+        else:
+            dialects.add("terraform")
+    return dialects
+
+
 def scan_directory(
     target_dir: Path,
     *,
@@ -172,16 +185,25 @@ def scan_directory(
 ) -> tuple[dict[str, Any], int]:
     """Parse ``target_dir``, evaluate loaded rule pack, and return ``(envelope, exit_code)``."""
     _ = offline  # Engine performs zero network calls unconditionally.
-    resolved_pack = (
-        pack
-        if pack is not None
-        else load_rule_pack(
-            pack_path
-            if pack_path is not None
-            else default_pack_dir_for_dialect(dialect)
-        )
-    )
     model = parse_directory(target_dir, dialect=dialect)
+
+    if pack is not None:
+        resolved_pack = pack
+    elif pack_path is not None:
+        resolved_pack = load_rule_pack(pack_path)
+    elif dialect != "auto":
+        resolved_pack = load_rule_pack(default_pack_dir_for_dialect(dialect))
+    else:
+        detected = _detect_model_dialects(model)
+        if len(detected) > 1:
+            names = ", ".join(sorted(detected))
+            raise ValueError(
+                f"Mixed IaC dialects detected ({names}) without explicit --dialect or --pack; "
+                "specify --dialect terraform|cloudformation|kubernetes or --pack <path>."
+            )
+        selected_dialect = next(iter(detected), "terraform")
+        resolved_pack = load_rule_pack(default_pack_dir_for_dialect(selected_dialect))
+
     return evaluate_model(
         model,
         resolved_pack.rules,

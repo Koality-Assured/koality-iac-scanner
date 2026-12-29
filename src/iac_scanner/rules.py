@@ -7,18 +7,18 @@ Every rule check is validated against a closed set of check kinds.
 from __future__ import annotations
 
 import ipaddress
-import json
 import re
 import textwrap
 from typing import Any, Callable
 
-from iac_scanner.envelope import strict_json_loads
 from iac_scanner.models import (
     VALID_SEVERITIES,
     DeclarativeRule,
     Resource,
     RuleStatus,
 )
+from iac_scanner.parsers.errors import ParseError
+from iac_scanner.parsers.json_safe import parse_strict_json
 
 RULE_ID_RE = re.compile(r"\AKIAC-[A-Z0-9]+-[0-9]{3,}\Z")
 _HEREDOC_RE = re.compile(
@@ -30,6 +30,9 @@ _INT_RE = re.compile(r"\A-?[0-9]+\Z")
 _S3_BUCKET_ARN_RE = re.compile(r"\Aarn:aws(?:-[a-z0-9-]+)?:s3:::[^/*]+\Z")
 _S3_ALL_BUCKETS_RE = re.compile(r"\A(?:\*|arn:aws(?:-[a-z0-9-]+)?:s3:::\*)\Z")
 _IMAGE_DIGEST_RE = re.compile(r"\A[A-Za-z0-9._:/-]+@sha256:[0-9a-fA-F]{64}\Z")
+_K8S_QTY_RE = re.compile(
+    r"\A(-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?:[a-zA-Z]+)?\Z"
+)
 _CFN_INTRINSIC_KEYS = frozenset(
     {
         "Ref",
@@ -596,8 +599,8 @@ def _parse_iam_statements(
 
     unwrapped = _unwrap_heredoc(raw_policy).replace("$$", "$")
     try:
-        doc = strict_json_loads(unwrapped)
-    except (json.JSONDecodeError, ValueError):
+        doc = parse_strict_json(unwrapped, "inline-iam-policy")
+    except (ParseError, ValueError, RecursionError):
         return None
 
     if not isinstance(doc, dict) or "Statement" not in doc:
@@ -1163,8 +1166,8 @@ def _extract_cfn_policy_statements(raw_doc: Any) -> list[Any] | None:
         return None
     if isinstance(raw_doc, str):
         try:
-            doc = strict_json_loads(raw_doc)
-        except (json.JSONDecodeError, ValueError):
+            doc = parse_strict_json(raw_doc, "cfn-policy-document")
+        except (ParseError, ValueError, RecursionError):
             return None
     elif isinstance(raw_doc, dict):
         doc = raw_doc
@@ -1284,28 +1287,37 @@ def _make_cfn_iam_no_wildcard_allow(
         props = resource.attributes.get("Properties")
         if props is None or _is_hcl_expression(props) or not isinstance(props, dict):
             return "unknown"
-        if "PolicyDocument" in props:
-            statements = _extract_cfn_policy_statements(props.get("PolicyDocument"))
-            if statements is None:
-                return "unknown"
-            return _eval_iam_allow_statements(statements)
-        policies = props.get("Policies")
-        if policies is None or _is_hcl_expression(policies):
+        has_doc = "PolicyDocument" in props
+        has_policies = "Policies" in props
+        if not has_doc and not has_policies:
             return "unknown"
-        if not isinstance(policies, list):
-            return "unknown"
-        if not policies:
-            return "pass"
         statuses: list[RuleStatus] = []
-        for entry in policies:
-            if not isinstance(entry, dict) or _is_hcl_expression(entry):
-                statuses.append("unknown")
-                continue
-            statements = _extract_cfn_policy_statements(entry.get("PolicyDocument"))
+        if has_doc:
+            statements = _extract_cfn_policy_statements(props.get("PolicyDocument"))
             if statements is None:
                 statuses.append("unknown")
             else:
                 statuses.append(_eval_iam_allow_statements(statements))
+        if has_policies:
+            policies = props.get("Policies")
+            if policies is None or _is_hcl_expression(policies):
+                statuses.append("unknown")
+            elif not isinstance(policies, list):
+                statuses.append("unknown")
+            elif not policies:
+                statuses.append("pass")
+            else:
+                for entry in policies:
+                    if not isinstance(entry, dict) or _is_hcl_expression(entry):
+                        statuses.append("unknown")
+                        continue
+                    statements = _extract_cfn_policy_statements(
+                        entry.get("PolicyDocument")
+                    )
+                    if statements is None:
+                        statuses.append("unknown")
+                    else:
+                        statuses.append(_eval_iam_allow_statements(statements))
         return _combine_statuses(statuses)
 
     return _eval
@@ -1506,7 +1518,16 @@ def _make_k8s_container_resources_limits(
 
     def _limit_present(val: Any) -> bool:
         if isinstance(val, str):
-            return bool(val.strip())
+            stripped = val.strip()
+            if not stripped:
+                return False
+            match = _K8S_QTY_RE.fullmatch(stripped)
+            if match:
+                try:
+                    return float(match.group(1)) > 0
+                except ValueError:
+                    return False
+            return False
         if isinstance(val, bool):
             return False
         if isinstance(val, (int, float)):
@@ -1559,7 +1580,7 @@ def _make_k8s_container_image_pinned(
         image = raw_image.strip()
         if not image:
             return "unknown"
-        if "@sha256:" in image:
+        if "@" in image:
             return "pass" if _IMAGE_DIGEST_RE.fullmatch(image) else "fail"
         last_segment = image.rsplit("/", 1)[-1]
         if ":" not in last_segment:
@@ -1608,12 +1629,22 @@ def _make_k8s_container_drops_all_caps(
             if not isinstance(drop, list):
                 statuses.append("unknown")
                 continue
-            if any(
+            if not any(
                 isinstance(item, str) and item.strip().upper() == "ALL" for item in drop
             ):
-                statuses.append("pass")
-            else:
                 statuses.append("fail")
+                continue
+            if "add" in caps and caps["add"] is not None:
+                added = caps["add"]
+                if not isinstance(added, list) or any(
+                    not isinstance(item, str) for item in added
+                ):
+                    statuses.append("unknown")
+                    continue
+                if any(item.strip() for item in added):
+                    statuses.append("fail")
+                    continue
+            statuses.append("pass")
         return _combine_statuses(statuses)
 
     return _eval
@@ -1649,6 +1680,18 @@ def _make_k8s_rbac_no_wildcard(
                 if any(isinstance(v, str) and v.strip() == "*" for v in raw):
                     statuses.append("fail")
                 elif any(not isinstance(v, str) for v in raw):
+                    statuses.append("unknown")
+                else:
+                    statuses.append("pass")
+            if "nonResourceURLs" in rule and rule["nonResourceURLs"] is not None:
+                raw_urls = rule["nonResourceURLs"]
+                if not isinstance(raw_urls, list):
+                    statuses.append("unknown")
+                elif any(
+                    isinstance(v, str) and v.strip() in ("*", "/*") for v in raw_urls
+                ):
+                    statuses.append("fail")
+                elif any(not isinstance(v, str) for v in raw_urls):
                     statuses.append("unknown")
                 else:
                     statuses.append("pass")
@@ -1688,16 +1731,59 @@ def _make_k8s_network_policy_restricts_ingress(
             "k8s_network_policy_restricts_ingress takes no parameters"
         )
 
+    def _eval_peer(peer: Any) -> RuleStatus:
+        if not isinstance(peer, dict):
+            return "unknown"
+        if not peer:
+            return "fail"
+        checked = False
+        statuses: list[RuleStatus] = []
+        if "ipBlock" in peer:
+            checked = True
+            ip_block = peer["ipBlock"]
+            if not isinstance(ip_block, dict):
+                statuses.append("unknown")
+            else:
+                cidr = ip_block.get("cidr")
+                if not isinstance(cidr, str) or not cidr.strip():
+                    statuses.append("unknown")
+                elif _is_wildcard_cidr(cidr):
+                    statuses.append("fail")
+                else:
+                    statuses.append("pass")
+        for sel_key in ("namespaceSelector", "podSelector"):
+            if sel_key in peer:
+                checked = True
+                selector = peer[sel_key]
+                if not isinstance(selector, dict):
+                    statuses.append("unknown")
+                elif not selector or (
+                    not selector.get("matchLabels")
+                    and not selector.get("matchExpressions")
+                ):
+                    statuses.append("fail")
+                else:
+                    statuses.append("pass")
+        if not checked:
+            return "fail"
+        return _combine_statuses(statuses)
+
     def _eval(resource: Resource) -> RuleStatus:
         spec = resource.attributes.get("spec")
         if not isinstance(spec, dict):
             return "unknown"
-        policy_types = spec.get("policyTypes")
-        if isinstance(policy_types, list) and all(
-            isinstance(pt, str) for pt in policy_types
-        ):
-            if "Ingress" not in [pt.strip() for pt in policy_types]:
-                return "pass"
+        if "policyTypes" in spec and spec["policyTypes"] is not None:
+            policy_types = spec["policyTypes"]
+            if not isinstance(policy_types, list):
+                return "unknown"
+            if policy_types:
+                if any(
+                    not isinstance(pt, str) or pt not in ("Ingress", "Egress")
+                    for pt in policy_types
+                ):
+                    return "unknown"
+                if "Ingress" not in policy_types:
+                    return "pass"
         if "ingress" not in spec:
             return "unknown"
         ingress = spec.get("ingress")
@@ -1713,11 +1799,15 @@ def _make_k8s_network_policy_restricts_ingress(
             if "from" not in rule or rule["from"] is None:
                 statuses.append("fail")
                 continue
-            if not isinstance(rule["from"], list):
+            peers = rule["from"]
+            if not isinstance(peers, list):
                 statuses.append("unknown")
                 continue
-            # Explicit empty `from: []` permits no peers; non-empty restricts peers.
-            statuses.append("pass")
+            if not peers:
+                # Explicit empty `from: []` permits no peers.
+                statuses.append("pass")
+                continue
+            statuses.append(_combine_statuses([_eval_peer(p) for p in peers]))
         return _combine_statuses(statuses)
 
     return _eval

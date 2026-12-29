@@ -152,3 +152,39 @@ def test_cross_dialect_cli_rejects_bad_dialect() -> None:
     with pytest.raises(SystemExit) as exc:
         cli.main(["scan", str(FIXTURES_DIR / "tf_basic"), "--dialect", "pulumi"])
     assert exc.value.code == 2
+
+
+def test_default_cli_auto_selects_cfn_and_k8s_packs_and_rejects_mixed(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rc_cfn = cli.main(
+        ["scan", str(FIXTURES_DIR / "cfn_misconfigured_demo"), "--offline"]
+    )
+    out_cfn = capsys.readouterr().out
+    assert rc_cfn == 1
+    env_cfn = strict_json_loads(out_cfn)
+    assert env_cfn["pack"]["name"] == "aws-cloudformation-v1"
+    assert any(f["ext_iac_status"] == "fail" for f in env_cfn["findings"])
+
+    rc_k8s = cli.main(
+        ["scan", str(FIXTURES_DIR / "k8s_misconfigured_demo"), "--offline"]
+    )
+    out_k8s = capsys.readouterr().out
+    assert rc_k8s == 1
+    env_k8s = strict_json_loads(out_k8s)
+    assert env_k8s["pack"]["name"] == "kubernetes-v1"
+    assert any(f["ext_iac_status"] == "fail" for f in env_k8s["findings"])
+
+    mixed = tmp_path / "mixed"
+    mixed.mkdir()
+    (mixed / "main.tf").write_text(
+        'resource "aws_ebs_volume" "v" { encrypted = false }\n', encoding="utf-8"
+    )
+    (mixed / "pod.yaml").write_text(
+        "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\n", encoding="utf-8"
+    )
+    rc_mixed = cli.main(["scan", str(mixed), "--offline"])
+    err_mixed = capsys.readouterr().err
+    assert rc_mixed == 2
+    assert "Mixed IaC dialects" in err_mixed

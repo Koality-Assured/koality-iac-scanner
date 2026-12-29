@@ -42,10 +42,10 @@ SUPPORTED_K8S_KINDS: frozenset[str] = frozenset(
 
 
 def is_k8s_document(data: Any) -> bool:
-    """Return True if a parsed YAML/JSON doc contains Kubernetes ``apiVersion`` or ``kind``."""
+    """Return True if a parsed YAML/JSON doc contains both Kubernetes ``apiVersion`` and ``kind``."""
     if not isinstance(data, dict):
         return False
-    return "apiVersion" in data or "kind" in data
+    return "apiVersion" in data and "kind" in data
 
 
 def _validate_k8s_identifier(value: Any, field: str, rel_path: str) -> str:

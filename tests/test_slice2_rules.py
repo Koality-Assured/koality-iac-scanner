@@ -495,3 +495,183 @@ def test_k8s_cronjob_and_deployment_nested_specs() -> None:
     )
     assert rules["KIAC-K8S-001"].evaluate_resource(cron) == "fail"
     assert rules["KIAC-K8S-009"].evaluate_resource(cron) == "pass"
+
+
+def test_cfn_policy_document_deep_json_returns_unknown_no_crash() -> None:
+    rules = _cfn_rules()
+    deep_json = "[" * 2000 + "]" * 2000
+    role = _cfn_res("AWS::IAM::Policy", {"PolicyDocument": deep_json})
+    assert rules["KIAC-CFN-010"].evaluate_resource(role) == "unknown"
+
+    bp = _cfn_res("AWS::S3::BucketPolicy", {"PolicyDocument": deep_json})
+    assert rules["KIAC-CFN-012"].evaluate_resource(bp) == "unknown"
+
+
+def test_cfn_iam_evaluates_both_policy_document_and_policies() -> None:
+    rules = _cfn_rules()
+    res = _cfn_res(
+        "AWS::IAM::Role",
+        {
+            "PolicyDocument": {
+                "Statement": [
+                    {
+                        "Effect": "Allow",
+                        "Action": "s3:GetObject",
+                        "Resource": "arn:aws:s3:::b/*",
+                    }
+                ]
+            },
+            "Policies": [
+                {
+                    "PolicyName": "wild",
+                    "PolicyDocument": {
+                        "Statement": [
+                            {"Effect": "Allow", "Action": "*", "Resource": "*"}
+                        ]
+                    },
+                }
+            ],
+        },
+    )
+    assert rules["KIAC-CFN-010"].evaluate_resource(res) == "fail"
+
+
+@pytest.mark.parametrize(
+    "caps,expected",
+    [
+        ({"drop": ["ALL"], "add": ["NET_ADMIN"]}, "fail"),
+        ({"drop": ["ALL"], "add": ["ALL"]}, "fail"),
+        ({"drop": ["ALL"], "add": []}, "pass"),
+        ({"drop": ["ALL"]}, "pass"),
+        ({"drop": ["ALL"], "add": "NET_ADMIN"}, "unknown"),
+    ],
+)
+def test_k8s_caps_drop_all_rejects_readded_caps(
+    caps: dict[str, Any], expected: str
+) -> None:
+    rules = _k8s_rules()
+    pod = _pod(container_extra={"securityContext": {"capabilities": caps}})
+    assert rules["KIAC-K8S-010"].evaluate_resource(pod) == expected
+
+
+@pytest.mark.parametrize(
+    "spec,expected",
+    [
+        (
+            {
+                "policyTypes": ["Ingress"],
+                "ingress": [{"from": [{"ipBlock": {"cidr": "0.0.0.0/0"}}]}],
+            },
+            "fail",
+        ),
+        (
+            {
+                "policyTypes": ["Ingress"],
+                "ingress": [{"from": [{"ipBlock": {"cidr": "::/0"}}]}],
+            },
+            "fail",
+        ),
+        ({"policyTypes": ["Ingress"], "ingress": [{"from": [{}]}]}, "fail"),
+        (
+            {
+                "policyTypes": ["Ingress"],
+                "ingress": [{"from": [{"namespaceSelector": {}}]}],
+            },
+            "fail",
+        ),
+        (
+            {"policyTypes": ["Ingress"], "ingress": [{"from": [{"podSelector": {}}]}]},
+            "fail",
+        ),
+        (
+            {"policyTypes": ["Ingress"], "ingress": [{"from": ["not-a-dict"]}]},
+            "unknown",
+        ),
+        ({"policyTypes": [], "ingress": [{}]}, "fail"),
+        ({"policyTypes": ["ingress"], "ingress": [{}]}, "unknown"),
+        ({"policyTypes": ["Egress"]}, "pass"),
+        ({"policyTypes": ["Ingress"], "ingress": [{"from": []}]}, "pass"),
+        (
+            {
+                "policyTypes": ["Ingress"],
+                "ingress": [{"from": [{"ipBlock": {"cidr": "10.0.0.0/8"}}]}],
+            },
+            "pass",
+        ),
+        (
+            {
+                "policyTypes": ["Ingress"],
+                "ingress": [
+                    {"from": [{"podSelector": {"matchLabels": {"app": "api"}}}]}
+                ],
+            },
+            "pass",
+        ),
+    ],
+)
+def test_k8s_network_policy_hardening(spec: dict[str, Any], expected: str) -> None:
+    rules = _k8s_rules()
+    np = _k8s_res("NetworkPolicy", {"spec": spec})
+    assert rules["KIAC-K8S-013"].evaluate_resource(np) == expected
+
+
+@pytest.mark.parametrize(
+    "image,expected",
+    [
+        ("nginx@SHA256:bad", "fail"),
+        ("nginx@sha512:abc", "fail"),
+        ("nginx@notadigest", "fail"),
+        ("nginx:1.25", "pass"),
+        ("nginx", "fail"),
+    ],
+)
+def test_k8s_image_pinned_at_digest_variants(image: str, expected: str) -> None:
+    rules = _k8s_rules()
+    assert rules["KIAC-K8S-009"].evaluate_resource(_pod(image=image)) == expected
+
+
+@pytest.mark.parametrize(
+    "limits,expected",
+    [
+        ({"cpu": "0", "memory": "128Mi"}, "fail"),
+        ({"cpu": "0m", "memory": "128Mi"}, "fail"),
+        ({"cpu": "100m", "memory": "0Mi"}, "fail"),
+        ({"cpu": "-100m", "memory": "128Mi"}, "fail"),
+        ({"cpu": "-1", "memory": "128Mi"}, "fail"),
+        ({"cpu": "250m", "memory": "128Mi"}, "pass"),
+        ({"cpu": "1.5", "memory": "1Gi"}, "pass"),
+    ],
+)
+def test_k8s_resource_limits_reject_zero_and_negative(
+    limits: dict[str, Any], expected: str
+) -> None:
+    rules = _k8s_rules()
+    pod = _pod(container_extra={"resources": {"limits": limits}})
+    assert rules["KIAC-K8S-008"].evaluate_resource(pod) == expected
+
+
+@pytest.mark.parametrize(
+    "urls,expected",
+    [
+        (["*"], "fail"),
+        (["/*"], "fail"),
+        (["/healthz"], "pass"),
+        ("/*", "unknown"),
+    ],
+)
+def test_k8s_rbac_non_resource_urls_wildcard(urls: Any, expected: str) -> None:
+    rules = _k8s_rules()
+    cr = _k8s_res(
+        "ClusterRole",
+        {
+            "rules": [
+                {
+                    "apiGroups": [""],
+                    "resources": ["pods"],
+                    "verbs": ["get"],
+                    "nonResourceURLs": urls,
+                }
+            ]
+        },
+    )
+    assert rules["KIAC-K8S-011"].evaluate_resource(cr) == expected

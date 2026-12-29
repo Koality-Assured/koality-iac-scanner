@@ -295,3 +295,20 @@ def test_parse_cfn_rejects_symlink_or_junction(tmp_path: Path) -> None:
 
     with pytest.raises((PathSecurityError, ParseError)):
         parse_cfn_file(link_dir / "secret.yaml", scan_root)
+
+
+def test_parse_rejects_lone_surrogates_and_directory_target(tmp_path: Path) -> None:
+    with pytest.raises(ParseError, match="surrogate"):
+        parse_cfn_json_text(
+            '{"AWSTemplateFormatVersion":"2010-09-09","Description":"\\uD800","Resources":{}}',
+            "surrogate.json",
+        )
+    with pytest.raises(ParseError, match="surrogate"):
+        parse_cfn_yaml_text(
+            'AWSTemplateFormatVersion: "2010-09-09"\nDescription: "\ud800"\nResources: {}\n',
+            "surrogate.yaml",
+        )
+    subdir = tmp_path / "subdir"
+    subdir.mkdir()
+    with pytest.raises(ValueError, match="not a regular file"):
+        read_text_utf8_safe(subdir, tmp_path)

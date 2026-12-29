@@ -95,10 +95,13 @@ def read_file_bytes_safe(
         raise ValueError("max_bytes must be >= 1")
 
     lst = _check_no_reparse_components(path, root)
+    if not stat.S_ISREG(lst.st_mode):
+        raise FileSafetyError(f"{path}: target is not a regular file")
     rel_path = normalize_relative_posix_path(path, root)
 
     flags = os.O_RDONLY
     flags |= getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_NONBLOCK", 0)
     flags |= getattr(os, "O_BINARY", 0)
     flags |= getattr(os, "O_CLOEXEC", 0)
 

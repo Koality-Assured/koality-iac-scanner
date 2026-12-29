@@ -48,10 +48,7 @@ def _parse_auto_yaml(text: str, rel_path: str) -> list[Resource] | None:
         return []
 
     # If a single-doc YAML matches CloudFormation, parse strictly as CFN.
-    if len(non_empty) == 1 and (
-        is_cfn_document(non_empty[0].data)
-        or (isinstance(non_empty[0].data, dict) and "Resources" in non_empty[0].data)
-    ):
+    if len(non_empty) == 1 and is_cfn_document(non_empty[0].data):
         doc = non_empty[0]
         spans: dict[str, tuple[int, int]] = {}
         resources_pair = mapping_entry_nodes(doc.node).get("Resources")
@@ -90,7 +87,7 @@ def _parse_auto_json(text: str, rel_path: str) -> list[Resource] | None:
     parsed = parse_strict_json(text, rel_path)
     if not isinstance(parsed, dict):
         return None
-    if is_cfn_document(parsed) or "Resources" in parsed:
+    if is_cfn_document(parsed):
         spans = _compute_cfn_json_spans(text)
         return _extract_cfn_resources(parsed, rel_path, spans)
     if is_k8s_document(parsed):

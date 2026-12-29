@@ -188,3 +188,17 @@ def test_parse_k8s_rejects_symlink_or_junction(tmp_path: Path) -> None:
 
     with pytest.raises((PathSecurityError, ParseError)):
         parse_k8s_file(link_dir / "pod.yaml", scan_root)
+
+
+def test_auto_detect_does_not_misclassify_non_iac_resources_or_partial_k8s(
+    tmp_path: Path,
+) -> None:
+    from iac_scanner.parsers.detect import parse_directory
+
+    (tmp_path / "app.json").write_text(
+        '{"Resources": {"not": "cfn"}}', encoding="utf-8"
+    )
+    (tmp_path / "meta.yaml").write_text("apiVersion: example/v1\n", encoding="utf-8")
+    model = parse_directory(tmp_path, dialect="auto")
+    assert model.resources == ()
+    assert model.files_scanned == ()

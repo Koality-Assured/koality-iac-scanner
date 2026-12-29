@@ -26,6 +26,7 @@ from yaml.error import YAMLError
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
 from iac_scanner.parsers.errors import ParseError
+from iac_scanner.parsers.json_safe import reject_lone_surrogates
 
 MAX_YAML_DEPTH = 128
 MAX_YAML_NODES = 100_000
@@ -243,13 +244,14 @@ def load_yaml_documents(
     max_docs: int = MAX_YAML_DOCS,
 ) -> list[ParsedYamlDocument]:
     """Parse one or more YAML documents safely with strict security invariants."""
+    reject_lone_surrogates(text, rel_path)
+    if "\x00" in text:
+        raise ParseError(f"{rel_path}: null byte is not allowed in YAML")
     encoded_len = len(text.encode("utf-8"))
     if encoded_len > MAX_YAML_TEXT_BYTES:
         raise ParseError(
             f"{rel_path}: YAML content ({encoded_len} bytes) exceeds limit ({MAX_YAML_TEXT_BYTES} bytes)"
         )
-    if "\x00" in text:
-        raise ParseError(f"{rel_path}: null byte is not allowed in YAML")
 
     loader_cls = CFNSafeLoader if allow_cfn_tags else HardenedSafeLoader
     loader = loader_cls(text)
@@ -266,6 +268,16 @@ def load_yaml_documents(
                 continue
             start_line, end_line = node_line_span(node)
             data = loader.construct_document(node)
+            stack: list[Any] = [data]
+            while stack:
+                current = stack.pop()
+                if isinstance(current, str):
+                    reject_lone_surrogates(current, rel_path)
+                elif isinstance(current, dict):
+                    stack.extend(current.keys())
+                    stack.extend(current.values())
+                elif isinstance(current, list):
+                    stack.extend(current)
             docs.append(
                 ParsedYamlDocument(
                     data=data,

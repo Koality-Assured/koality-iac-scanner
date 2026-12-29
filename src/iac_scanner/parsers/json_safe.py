@@ -53,8 +53,16 @@ def check_json_depth(text: str, rel_path: str, max_depth: int = MAX_JSON_DEPTH) 
                 depth -= 1
 
 
+def reject_lone_surrogates(text: str, rel_path: str) -> None:
+    """Reject lone UTF-16 surrogate code points in text."""
+    for ch in text:
+        code = ord(ch)
+        if 0xD800 <= code <= 0xDFFF:
+            raise ParseError(f"{rel_path}: lone UTF-16 surrogate not allowed")
+
+
 def validate_json_finite(value: Any, rel_path: str) -> None:
-    """Reject NaN/Infinity values anywhere in parsed data (iteratively)."""
+    """Reject NaN/Infinity floats and lone UTF-16 surrogates anywhere in parsed data (iteratively)."""
     stack: list[Any] = [value]
     while stack:
         current = stack.pop()
@@ -62,7 +70,9 @@ def validate_json_finite(value: Any, rel_path: str) -> None:
             raise ParseError(
                 f"{rel_path}: non-finite float value not allowed: {current!r}"
             )
-        if isinstance(current, dict):
+        if isinstance(current, str):
+            reject_lone_surrogates(current, rel_path)
+        elif isinstance(current, dict):
             stack.extend(current.keys())
             stack.extend(current.values())
         elif isinstance(current, list):
@@ -70,7 +80,8 @@ def validate_json_finite(value: Any, rel_path: str) -> None:
 
 
 def parse_strict_json(text: str, rel_path: str) -> Any:
-    """Parse JSON strictly per RFC 8259 with depth, duplicate-key, and finite checks."""
+    """Parse JSON strictly per RFC 8259 with depth, duplicate-key, finite, and surrogate checks."""
+    reject_lone_surrogates(text, rel_path)
     check_json_depth(text, rel_path)
     try:
         parsed = json.loads(

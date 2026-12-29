@@ -114,6 +114,7 @@ def _cmd_scan(argv: Sequence[str]) -> int:
         ParseError,
         PackError,
         PathSecurityError,
+        RecursionError,
         ValueError,
         OSError,
     ) as exc:

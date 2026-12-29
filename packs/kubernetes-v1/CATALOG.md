@@ -28,7 +28,7 @@ Slice 2 Kubernetes rule pack v1 — **14 deterministic, stable-ID Kubernetes rul
 | `KIAC-K8S-007` | `1.0.0` | `high` | Pod does not share host IPC namespace | Workloads | 5.2.3 |
 | `KIAC-K8S-008` | `1.0.0` | `medium` | Container defines CPU and memory limits | Workloads | N/A |
 | `KIAC-K8S-009` | `1.0.0` | `high` | Container image tag is pinned | Workloads | N/A |
-| `KIAC-K8S-010` | `1.0.0` | `medium` | Container drops ALL Linux capabilities | Workloads | 5.2.9 |
+| `KIAC-K8S-010` | `1.0.0` | `medium` | Container drops ALL Linux capabilities (and `capabilities.add` is empty/omitted) | Workloads | 5.2.9 |
 | `KIAC-K8S-011` | `1.0.0` | `critical` | RBAC role disallows wildcard permissions | `Role`, `ClusterRole` | 5.1.3 |
 | `KIAC-K8S-012` | `1.0.0` | `critical` | RBAC binding avoids cluster-admin role | `RoleBinding`, `ClusterRoleBinding` | 5.1.1 |
 | `KIAC-K8S-013` | `1.0.0` | `high` | NetworkPolicy restricts ingress sources | `NetworkPolicy` | 5.3.2 |
