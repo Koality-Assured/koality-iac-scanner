@@ -190,8 +190,8 @@ def test_cli_default_pack_is_aws_terraform_v1(
     assert captured.err == ""
     parsed = strict_json_loads(captured.out)
     assert validate_envelope(parsed) == []
-    assert parsed["pack"] == {"name": "aws-terraform-v1", "version": "1.0.0"}
-    assert parsed["ext_iac_pack_version"] == "1.0.0"
+    assert parsed["pack"] == {"name": "aws-terraform-v1", "version": "1.1.0"}
+    assert parsed["ext_iac_pack_version"] == "1.1.0"
 
 
 def test_cli_exit_code_2_on_missing_sha256sums(tmp_path: Path) -> None:

@@ -20,12 +20,15 @@ from iac_scanner.models import (
     RuleStatus,
 )
 
-RULE_ID_RE = re.compile(r"^KIAC-[A-Z0-9]+-[0-9]{3,}$")
+RULE_ID_RE = re.compile(r"\AKIAC-[A-Z0-9]+-[0-9]{3,}\Z")
 _HEREDOC_RE = re.compile(
-    r"^<<(-)?[ \t]*([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\r?\n(.*?)\r?\n[ \t]*\2[ \t]*$",
+    r"\A<<(-)?[ \t]*([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\r?\n(.*?)\r?\n[ \t]*\2[ \t]*\Z",
     re.DOTALL,
 )
 _EXPRESSION_RE = re.compile(r"(?<!\$)(?:\$\$)*\$\{")
+_INT_RE = re.compile(r"\A-?[0-9]+\Z")
+_S3_BUCKET_ARN_RE = re.compile(r"\Aarn:aws(?:-[a-z0-9-]+)?:s3:::[^/*]+\Z")
+_S3_ALL_BUCKETS_RE = re.compile(r"\A(?:\*|arn:aws(?:-[a-z0-9-]+)?:s3:::\*)\Z")
 _MISSING = object()
 
 
@@ -94,15 +97,18 @@ def _coerce_bool(value: Any) -> bool | None:
 
 
 def _coerce_int(value: Any) -> int | None:
-    """Strictly interpret integer port literals without treating bools as ints."""
+    """Strictly interpret integer port/threshold literals without treating bools as ints."""
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
         return value
     if isinstance(value, str):
         stripped = value.strip()
-        if re.fullmatch(r"-?[0-9]+", stripped):
-            return int(stripped)
+        if _INT_RE.fullmatch(stripped):
+            try:
+                return int(stripped)
+            except ValueError:
+                return None
     return None
 
 
@@ -302,6 +308,18 @@ def _eval_cidr_list(raw_cidrs: Any) -> tuple[bool, bool]:
     return has_open, has_unknown
 
 
+def _has_non_empty_sg_source(rule: dict[str, Any]) -> bool:
+    """Return True if an SG rule specifies a non-empty non-CIDR peer source."""
+    for list_key in ("security_groups", "prefix_list_ids"):
+        val = rule.get(list_key)
+        if isinstance(val, list) and len(val) > 0:
+            return True
+    src_sg = rule.get("source_security_group_id")
+    if isinstance(src_sg, str) and src_sg.strip():
+        return True
+    return _coerce_bool(rule.get("self")) is True
+
+
 def _eval_sg_ingress_rule(rule: Any, target_port: int) -> RuleStatus:
     """Evaluate a single security-group ingress rule dict against ``target_port``."""
     if not isinstance(rule, dict):
@@ -349,17 +367,7 @@ def _eval_sg_ingress_rule(rule: Any, target_port: int) -> RuleStatus:
     if has_cidr_attr:
         return "pass"
 
-    if (
-        any(
-            rule.get(alt) is not None
-            for alt in (
-                "security_groups",
-                "source_security_group_id",
-                "prefix_list_ids",
-            )
-        )
-        or _coerce_bool(rule.get("self")) is True
-    ):
+    if _has_non_empty_sg_source(rule):
         return "pass"
 
     return "unknown"
@@ -404,6 +412,373 @@ def _make_sg_no_open_ingress_port(
     return _eval
 
 
+def _make_attr_threshold(
+    params: dict[str, Any], *, op: str
+) -> Callable[[Resource], RuleStatus]:
+    path_raw = params.get("path")
+    if (
+        not isinstance(path_raw, list)
+        or not path_raw
+        or not all(isinstance(p, str) and p for p in path_raw)
+    ):
+        raise RuleSchemaError(f"attr_{op} requires non-empty string list 'path'")
+    key = "min_value" if op == "gte" else "max_value"
+    threshold = params.get(key)
+    if isinstance(threshold, bool) or not isinstance(threshold, int):
+        raise RuleSchemaError(f"attr_{op} requires integer {key!r}")
+    lower_bound: int | None = None
+    if op == "lte" and "min_value" in params:
+        raw_min = params["min_value"]
+        if isinstance(raw_min, bool) or not isinstance(raw_min, int):
+            raise RuleSchemaError("attr_lte optional 'min_value' must be an integer")
+        if raw_min > threshold:
+            raise RuleSchemaError("attr_lte 'min_value' must be <= 'max_value'")
+        lower_bound = raw_min
+    path = tuple(path_raw)
+
+    def _eval(resource: Resource) -> RuleStatus:
+        leaves = _walk_values(resource.attributes, path)
+        statuses: list[RuleStatus] = []
+        for leaf in leaves:
+            if leaf is _MISSING or leaf is None or _is_hcl_expression(leaf):
+                statuses.append("unknown")
+                continue
+            coerced = _coerce_int(leaf)
+            if coerced is None:
+                statuses.append("unknown")
+                continue
+            if op == "gte":
+                statuses.append("pass" if coerced >= threshold else "fail")
+            else:
+                in_range = coerced <= threshold and (
+                    lower_bound is None or coerced >= lower_bound
+                )
+                statuses.append("pass" if in_range else "fail")
+        return _combine_statuses(statuses)
+
+    return _eval
+
+
+def _make_attr_gte(params: dict[str, Any]) -> Callable[[Resource], RuleStatus]:
+    return _make_attr_threshold(params, op="gte")
+
+
+def _make_attr_lte(params: dict[str, Any]) -> Callable[[Resource], RuleStatus]:
+    return _make_attr_threshold(params, op="lte")
+
+
+def _make_attr_non_empty(params: dict[str, Any]) -> Callable[[Resource], RuleStatus]:
+    path_raw = params.get("path")
+    if (
+        not isinstance(path_raw, list)
+        or not path_raw
+        or not all(isinstance(p, str) and p for p in path_raw)
+    ):
+        raise RuleSchemaError("attr_non_empty requires non-empty string list 'path'")
+    path = tuple(path_raw)
+
+    def _eval(resource: Resource) -> RuleStatus:
+        leaves = _walk_values(resource.attributes, path)
+        statuses: list[RuleStatus] = []
+        for leaf in leaves:
+            if leaf is _MISSING or leaf is None or _is_hcl_expression(leaf):
+                statuses.append("unknown")
+            elif isinstance(leaf, str):
+                statuses.append("pass" if leaf.strip() else "fail")
+            elif isinstance(leaf, (list, dict)):
+                statuses.append("pass" if len(leaf) > 0 else "fail")
+            else:
+                statuses.append("unknown")
+        return _combine_statuses(statuses)
+
+    return _eval
+
+
+def _make_blocks_empty(params: dict[str, Any]) -> Callable[[Resource], RuleStatus]:
+    attrs_raw = params.get("attrs")
+    if (
+        not isinstance(attrs_raw, list)
+        or not attrs_raw
+        or not all(isinstance(a, str) and a for a in attrs_raw)
+    ):
+        raise RuleSchemaError("blocks_empty requires non-empty string list 'attrs'")
+    attrs = tuple(attrs_raw)
+
+    def _eval(resource: Resource) -> RuleStatus:
+        statuses: list[RuleStatus] = []
+        for attr in attrs:
+            if attr not in resource.attributes:
+                statuses.append("unknown")
+                continue
+            raw_val = resource.attributes[attr]
+            if raw_val is None or _is_hcl_expression(raw_val):
+                statuses.append("unknown")
+            elif isinstance(raw_val, (list, dict)):
+                statuses.append("pass" if len(raw_val) == 0 else "fail")
+            else:
+                statuses.append("unknown")
+        return _combine_statuses(statuses)
+
+    return _eval
+
+
+def _parse_iam_statements(
+    resource: Resource, policy_attr: str
+) -> list[dict[str, Any]] | None:
+    """Parse an IAM policy JSON attribute strictly with heredoc and ``$$`` handling.
+
+    Returns a list of statement dicts on valid structure, or ``None`` when the
+    policy is missing, an unresolved HCL expression, invalid JSON, or has
+    duplicate keys.
+    """
+    raw_policy = resource.attributes.get(policy_attr)
+    if raw_policy is None or _is_hcl_expression(raw_policy):
+        return None
+    if not isinstance(raw_policy, str):
+        return None
+
+    unwrapped = _unwrap_heredoc(raw_policy).replace("$$", "$")
+    try:
+        doc = strict_json_loads(unwrapped)
+    except (json.JSONDecodeError, ValueError):
+        return None
+
+    if not isinstance(doc, dict) or "Statement" not in doc:
+        return None
+
+    raw_statements = doc["Statement"]
+    if isinstance(raw_statements, dict):
+        return [raw_statements]
+    if isinstance(raw_statements, list):
+        return raw_statements
+    return None
+
+
+def _principal_has_wildcard(principal: Any) -> tuple[bool, bool]:
+    """Return ``(has_wildcard, has_unknown)`` for an IAM statement Principal field."""
+    if isinstance(principal, str):
+        return principal.strip() == "*", False
+    if isinstance(principal, dict):
+        if not principal:
+            return False, True
+        has_wildcard = False
+        has_unknown = False
+        for value in principal.values():
+            if isinstance(value, str):
+                if value.strip() == "*":
+                    has_wildcard = True
+            elif isinstance(value, list):
+                if not value:
+                    has_unknown = True
+                    continue
+                for item in value:
+                    if not isinstance(item, str):
+                        has_unknown = True
+                    elif item.strip() == "*":
+                        has_wildcard = True
+            else:
+                has_unknown = True
+        return has_wildcard, has_unknown
+    return False, True
+
+
+def _eval_sg_open_all_rule(rule: Any) -> RuleStatus:
+    """Evaluate whether a single SG ingress rule allows all traffic from 0.0.0.0/0 or ::/0."""
+    if not isinstance(rule, dict):
+        return "unknown"
+
+    raw_protocol = rule.get("protocol")
+    if (
+        raw_protocol is None
+        or isinstance(raw_protocol, bool)
+        or not isinstance(raw_protocol, (str, int))
+        or _is_hcl_expression(raw_protocol)
+    ):
+        return "unknown"
+    protocol = str(raw_protocol).strip().lower()
+
+    is_all_protocols = protocol in ("-1", "all")
+    if not is_all_protocols:
+        if protocol not in ("tcp", "6", "udp", "17"):
+            return "pass"
+        from_port = _coerce_int(rule.get("from_port"))
+        to_port = _coerce_int(rule.get("to_port"))
+        if from_port is None or to_port is None or from_port > to_port:
+            return "unknown"
+        if not (from_port <= 1 and to_port >= 65535):
+            return "pass"
+
+    has_cidr_attr = False
+    has_open = False
+    has_unknown = False
+    for attr_name in ("cidr_blocks", "ipv6_cidr_blocks"):
+        if attr_name in rule and rule[attr_name] is not None:
+            has_cidr_attr = True
+            attr_open, attr_unknown = _eval_cidr_list(rule[attr_name])
+            has_open = has_open or attr_open
+            has_unknown = has_unknown or attr_unknown
+
+    if has_open:
+        return "fail"
+    if has_unknown:
+        return "unknown"
+    if has_cidr_attr:
+        return "pass"
+
+    if _has_non_empty_sg_source(rule):
+        return "pass"
+
+    return "unknown"
+
+
+def _make_sg_no_open_all_ingress(
+    params: dict[str, Any],
+) -> Callable[[Resource], RuleStatus]:
+    if params:
+        raise RuleSchemaError("sg_no_open_all_ingress takes no parameters")
+
+    def _eval(resource: Resource) -> RuleStatus:
+        if resource.resource_type == "aws_security_group_rule":
+            rule_type = resource.attributes.get("type")
+            if (
+                rule_type is None
+                or _is_hcl_expression(rule_type)
+                or not isinstance(rule_type, str)
+            ):
+                return "unknown"
+            lowered_type = rule_type.strip().lower()
+            if lowered_type == "egress":
+                return "pass"
+            if lowered_type != "ingress":
+                return "unknown"
+            return _eval_sg_open_all_rule(resource.attributes)
+
+        ingress = resource.attributes.get("ingress")
+        if ingress is None or _is_hcl_expression(ingress):
+            return "unknown"
+        if isinstance(ingress, dict):
+            return _eval_sg_open_all_rule(ingress)
+        if not isinstance(ingress, list):
+            return "unknown"
+        if not ingress:
+            return "pass"
+        return _combine_statuses([_eval_sg_open_all_rule(item) for item in ingress])
+
+    return _eval
+
+
+def _eval_nacl_ingress_rule(
+    rule: Any, target_port: int, *, action_key: str
+) -> RuleStatus:
+    """Evaluate a single NACL ingress rule against ``target_port``."""
+    if not isinstance(rule, dict):
+        return "unknown"
+
+    raw_action = rule.get(action_key)
+    if (
+        raw_action is None
+        or _is_hcl_expression(raw_action)
+        or not isinstance(raw_action, str)
+    ):
+        return "unknown"
+    action = raw_action.strip().lower()
+    if action == "deny":
+        return "pass"
+    if action != "allow":
+        return "unknown"
+
+    raw_protocol = rule.get("protocol")
+    if (
+        raw_protocol is None
+        or isinstance(raw_protocol, bool)
+        or not isinstance(raw_protocol, (str, int))
+        or _is_hcl_expression(raw_protocol)
+    ):
+        return "unknown"
+    protocol = str(raw_protocol).strip().lower()
+
+    is_all_protocols = protocol in ("-1", "all")
+    is_tcp = protocol in ("tcp", "6")
+    if not is_all_protocols and not is_tcp:
+        return "pass"
+
+    if is_tcp:
+        from_port = _coerce_int(rule.get("from_port"))
+        to_port = _coerce_int(rule.get("to_port"))
+        if from_port is None or to_port is None or from_port > to_port:
+            return "unknown"
+        if not (from_port <= target_port <= to_port):
+            return "pass"
+
+    has_cidr_attr = False
+    has_open = False
+    has_unknown = False
+    for attr_name in ("cidr_block", "ipv6_cidr_block"):
+        raw_cidr = rule.get(attr_name)
+        if raw_cidr is None:
+            continue
+        if (
+            not isinstance(raw_cidr, str)
+            or not raw_cidr.strip()
+            or _is_hcl_expression(raw_cidr)
+        ):
+            has_unknown = True
+            continue
+        has_cidr_attr = True
+        if _is_wildcard_cidr(raw_cidr):
+            has_open = True
+
+    if has_open:
+        return "fail"
+    if has_unknown:
+        return "unknown"
+    if has_cidr_attr:
+        return "pass"
+    return "unknown"
+
+
+def _make_nacl_no_open_ingress_port(
+    params: dict[str, Any],
+) -> Callable[[Resource], RuleStatus]:
+    port = params.get("port")
+    if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+        raise RuleSchemaError(
+            "nacl_no_open_ingress_port requires integer 'port' in 1..65535"
+        )
+
+    def _eval(resource: Resource) -> RuleStatus:
+        if resource.resource_type == "aws_network_acl_rule":
+            egress_raw = resource.attributes.get("egress")
+            if egress_raw is None or _is_hcl_expression(egress_raw):
+                return "unknown"
+            egress = _coerce_bool(egress_raw)
+            if egress is None:
+                return "unknown"
+            if egress:
+                return "pass"
+            return _eval_nacl_ingress_rule(
+                resource.attributes, port, action_key="rule_action"
+            )
+
+        ingress = resource.attributes.get("ingress")
+        if ingress is None or _is_hcl_expression(ingress):
+            return "unknown"
+        if isinstance(ingress, dict):
+            return _eval_nacl_ingress_rule(ingress, port, action_key="action")
+        if not isinstance(ingress, list):
+            return "unknown"
+        if not ingress:
+            return "pass"
+        return _combine_statuses(
+            [
+                _eval_nacl_ingress_rule(item, port, action_key="action")
+                for item in ingress
+            ]
+        )
+
+    return _eval
+
+
 def _make_iam_no_wildcard_allow(
     params: dict[str, Any],
 ) -> Callable[[Resource], RuleStatus]:
@@ -414,29 +789,9 @@ def _make_iam_no_wildcard_allow(
         )
 
     def _eval(resource: Resource) -> RuleStatus:
-        raw_policy = resource.attributes.get(policy_attr)
-        if raw_policy is None or _is_hcl_expression(raw_policy):
+        statements = _parse_iam_statements(resource, policy_attr)
+        if statements is None:
             return "unknown"
-        if not isinstance(raw_policy, str):
-            return "unknown"
-
-        unwrapped = _unwrap_heredoc(raw_policy).replace("$$", "$")
-        try:
-            doc = strict_json_loads(unwrapped)
-        except (json.JSONDecodeError, ValueError):
-            return "unknown"
-
-        if not isinstance(doc, dict) or "Statement" not in doc:
-            return "unknown"
-
-        raw_statements = doc["Statement"]
-        if isinstance(raw_statements, dict):
-            statements = [raw_statements]
-        elif isinstance(raw_statements, list):
-            statements = raw_statements
-        else:
-            return "unknown"
-
         if not statements:
             return "pass"
 
@@ -479,14 +834,258 @@ def _make_iam_no_wildcard_allow(
     return _eval
 
 
+def _make_iam_no_wildcard_resource(
+    params: dict[str, Any],
+) -> Callable[[Resource], RuleStatus]:
+    policy_attr = params.get("policy_attr", "policy")
+    if not isinstance(policy_attr, str) or not policy_attr:
+        raise RuleSchemaError(
+            "iam_no_wildcard_resource 'policy_attr' must be a non-empty string"
+        )
+
+    def _eval(resource: Resource) -> RuleStatus:
+        statements = _parse_iam_statements(resource, policy_attr)
+        if statements is None:
+            return "unknown"
+        if not statements:
+            return "pass"
+
+        statuses: list[RuleStatus] = []
+        for stmt in statements:
+            if not isinstance(stmt, dict):
+                statuses.append("unknown")
+                continue
+            effect = stmt.get("Effect")
+            if not isinstance(effect, str):
+                statuses.append("unknown")
+                continue
+            if effect.strip().lower() != "allow":
+                statuses.append("pass")
+                continue
+            if "NotResource" in stmt:
+                statuses.append("fail")
+                continue
+            res_field = stmt.get("Resource")
+            if res_field is None:
+                statuses.append("unknown")
+                continue
+            if isinstance(res_field, str):
+                statuses.append("fail" if res_field.strip() == "*" else "pass")
+                continue
+            if not isinstance(res_field, list):
+                statuses.append("unknown")
+                continue
+            if not res_field:
+                statuses.append("unknown")
+                continue
+            res_statuses: list[RuleStatus] = []
+            for item in res_field:
+                if not isinstance(item, str):
+                    res_statuses.append("unknown")
+                elif item.strip() == "*":
+                    res_statuses.append("fail")
+                else:
+                    res_statuses.append("pass")
+            statuses.append(_combine_statuses(res_statuses))
+        return _combine_statuses(statuses)
+
+    return _eval
+
+
+def _has_effective_condition(condition: Any) -> bool:
+    """Return True if an IAM Condition contains a non-empty operator and key/value."""
+    if not isinstance(condition, dict) or not condition:
+        return False
+    for op, body in condition.items():
+        if not isinstance(op, str) or not op.strip():
+            continue
+        if not isinstance(body, dict) or not body:
+            continue
+        for key, value in body.items():
+            if not isinstance(key, str) or not key.strip():
+                continue
+            if isinstance(value, bool) or isinstance(value, int):
+                return True
+            if isinstance(value, str) and value.strip():
+                return True
+            if isinstance(value, list) and len(value) > 0:
+                if any(
+                    isinstance(item, (bool, int))
+                    or (isinstance(item, str) and item.strip())
+                    for item in value
+                ):
+                    return True
+    return False
+
+
+def _make_iam_no_wildcard_principal(
+    params: dict[str, Any],
+) -> Callable[[Resource], RuleStatus]:
+    policy_attr = params.get("policy_attr", "assume_role_policy")
+    if not isinstance(policy_attr, str) or not policy_attr:
+        raise RuleSchemaError(
+            "iam_no_wildcard_principal 'policy_attr' must be a non-empty string"
+        )
+
+    def _eval(resource: Resource) -> RuleStatus:
+        statements = _parse_iam_statements(resource, policy_attr)
+        if statements is None:
+            return "unknown"
+        if not statements:
+            return "pass"
+
+        statuses: list[RuleStatus] = []
+        for stmt in statements:
+            if not isinstance(stmt, dict):
+                statuses.append("unknown")
+                continue
+            effect = stmt.get("Effect")
+            if not isinstance(effect, str):
+                statuses.append("unknown")
+                continue
+            if effect.strip().lower() != "allow":
+                statuses.append("pass")
+                continue
+            if "Principal" not in stmt:
+                statuses.append("unknown")
+                continue
+            has_wildcard, has_unknown = _principal_has_wildcard(stmt["Principal"])
+            if has_wildcard:
+                if _has_effective_condition(stmt.get("Condition")):
+                    statuses.append("pass")
+                else:
+                    statuses.append("fail")
+            elif has_unknown:
+                statuses.append("unknown")
+            else:
+                statuses.append("pass")
+        return _combine_statuses(statuses)
+
+    return _eval
+
+
+def _principal_is_aws_wildcard(principal: Any) -> bool:
+    """Return True only for ``\"*\"`` or ``{\"AWS\": \"*\" | [..., \"*\"]}`` with all valid strings."""
+    if isinstance(principal, str):
+        return principal.strip() == "*"
+    if isinstance(principal, dict) and len(principal) == 1:
+        ((key, value),) = principal.items()
+        if not isinstance(key, str) or key.strip() != "AWS":
+            return False
+        if isinstance(value, str):
+            return value.strip() == "*"
+        if isinstance(value, list) and len(value) > 0:
+            return all(
+                isinstance(item, str) and item.strip() for item in value
+            ) and any(item.strip() == "*" for item in value)
+    return False
+
+
+def _action_covers_s3_all(action: Any) -> bool:
+    if isinstance(action, str):
+        return action.strip().lower() in ("*", "s3:*")
+    if isinstance(action, list) and len(action) > 0:
+        return all(isinstance(item, str) and item.strip() for item in action) and any(
+            item.strip().lower() in ("*", "s3:*") for item in action
+        )
+    return False
+
+
+def _resource_covers_bucket_and_objects(res_field: Any) -> bool:
+    """Return True only if every Resource entry is a non-empty string covering both bucket and objects."""
+    if isinstance(res_field, str):
+        entries = [res_field.strip()] if res_field.strip() else []
+    elif isinstance(res_field, list) and len(res_field) > 0:
+        if not all(isinstance(item, str) and item.strip() for item in res_field):
+            return False
+        entries = [item.strip() for item in res_field]
+    else:
+        return False
+
+    if not entries:
+        return False
+    entry_set = set(entries)
+    if any(_S3_ALL_BUCKETS_RE.fullmatch(entry) for entry in entry_set):
+        return True
+    for entry in entry_set:
+        if _S3_BUCKET_ARN_RE.fullmatch(entry) and f"{entry}/*" in entry_set:
+            return True
+    return False
+
+
+def _condition_only_denies_secure_transport(condition: Any) -> bool:
+    """Return True only if Condition is exactly ``{\"Bool\": {\"aws:SecureTransport\": false}}``."""
+    if not isinstance(condition, dict) or len(condition) != 1:
+        return False
+    ((cond_op, cond_body),) = condition.items()
+    if not isinstance(cond_op, str) or cond_op.strip().lower() != "bool":
+        return False
+    if not isinstance(cond_body, dict) or len(cond_body) != 1:
+        return False
+    ((key, value),) = cond_body.items()
+    if not isinstance(key, str) or key.strip().lower() != "aws:securetransport":
+        return False
+    return _coerce_bool(value) is False
+
+
+def _make_s3_policy_denies_insecure_transport(
+    params: dict[str, Any],
+) -> Callable[[Resource], RuleStatus]:
+    policy_attr = params.get("policy_attr", "policy")
+    if not isinstance(policy_attr, str) or not policy_attr:
+        raise RuleSchemaError(
+            "s3_policy_denies_insecure_transport 'policy_attr' must be a non-empty string"
+        )
+
+    def _eval(resource: Resource) -> RuleStatus:
+        statements = _parse_iam_statements(resource, policy_attr)
+        if statements is None:
+            return "unknown"
+
+        saw_unknown = False
+        for stmt in statements:
+            if not isinstance(stmt, dict):
+                saw_unknown = True
+                continue
+            effect = stmt.get("Effect")
+            if not isinstance(effect, str):
+                saw_unknown = True
+                continue
+            if effect.strip().lower() != "deny":
+                continue
+            if any(k in stmt for k in ("NotAction", "NotResource", "NotPrincipal")):
+                continue
+            if not _principal_is_aws_wildcard(stmt.get("Principal")):
+                continue
+            if not _action_covers_s3_all(stmt.get("Action")):
+                continue
+            if not _resource_covers_bucket_and_objects(stmt.get("Resource")):
+                continue
+            if _condition_only_denies_secure_transport(stmt.get("Condition")):
+                return "pass"
+
+        return "unknown" if saw_unknown else "fail"
+
+    return _eval
+
+
 _CHECK_BUILDERS: dict[
     str, Callable[[dict[str, Any]], Callable[[Resource], RuleStatus]]
 ] = {
     "all_attrs_true": _make_all_attrs_true,
     "attr_equals": _make_attr_equals,
+    "attr_gte": _make_attr_gte,
     "attr_in": _make_attr_in,
+    "attr_lte": _make_attr_lte,
+    "attr_non_empty": _make_attr_non_empty,
     "attr_not_in": _make_attr_not_in,
+    "blocks_empty": _make_blocks_empty,
     "iam_no_wildcard_allow": _make_iam_no_wildcard_allow,
+    "iam_no_wildcard_principal": _make_iam_no_wildcard_principal,
+    "iam_no_wildcard_resource": _make_iam_no_wildcard_resource,
+    "nacl_no_open_ingress_port": _make_nacl_no_open_ingress_port,
+    "s3_policy_denies_insecure_transport": _make_s3_policy_denies_insecure_transport,
+    "sg_no_open_all_ingress": _make_sg_no_open_all_ingress,
     "sg_no_open_ingress_port": _make_sg_no_open_ingress_port,
 }
 
