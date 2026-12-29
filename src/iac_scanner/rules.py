@@ -1,0 +1,585 @@
+"""Pure declarative evaluators for versioned Terraform rule packs.
+
+No ``eval``, ``exec``, or dynamic code loading is permitted anywhere in this module.
+Every rule check is validated against a closed set of check kinds.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import re
+import textwrap
+from typing import Any, Callable
+
+from iac_scanner.envelope import strict_json_loads
+from iac_scanner.models import (
+    VALID_SEVERITIES,
+    DeclarativeRule,
+    Resource,
+    RuleStatus,
+)
+
+RULE_ID_RE = re.compile(r"^KIAC-[A-Z0-9]+-[0-9]{3,}$")
+_HEREDOC_RE = re.compile(
+    r"^<<(-)?[ \t]*([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\r?\n(.*?)\r?\n[ \t]*\2[ \t]*$",
+    re.DOTALL,
+)
+_EXPRESSION_RE = re.compile(r"(?<!\$)(?:\$\$)*\$\{")
+_MISSING = object()
+
+
+class RuleSchemaError(ValueError):
+    """Raised when a declarative rule definition in rules.json is invalid."""
+
+
+def _is_hcl_expression(value: Any) -> bool:
+    """Return True if ``value`` contains an unresolved HCL interpolation/reference."""
+    return isinstance(value, str) and bool(_EXPRESSION_RE.search(value))
+
+
+def _combine_statuses(statuses: list[RuleStatus]) -> RuleStatus:
+    """Combine multiple sub-check outcomes with precedence ``fail > unknown > pass``."""
+    if not statuses:
+        return "unknown"
+    if "fail" in statuses:
+        return "fail"
+    if "unknown" in statuses:
+        return "unknown"
+    return "pass"
+
+
+def _walk_values(current: Any, path: tuple[str, ...]) -> list[Any]:
+    """Walk ``path`` through nested dicts and Terraform block lists.
+
+    Returns a list of resolved leaf values, using ``_MISSING`` whenever a branch
+    lacks the requested key or encounters an unresolved HCL expression.
+    """
+    if not path:
+        return [current]
+
+    key = path[0]
+    rest = path[1:]
+
+    if current is _MISSING or current is None or _is_hcl_expression(current):
+        return [_MISSING]
+
+    if isinstance(current, list):
+        if not current:
+            return [_MISSING]
+        results: list[Any] = []
+        for item in current:
+            results.extend(_walk_values(item, path))
+        return results
+
+    if isinstance(current, dict):
+        if key not in current:
+            return [_MISSING]
+        return _walk_values(current[key], rest)
+
+    return [_MISSING]
+
+
+def _coerce_bool(value: Any) -> bool | None:
+    """Strictly interpret boolean literals (native bool or ``"true"``/``"false"``)."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered == "true":
+            return True
+        if lowered == "false":
+            return False
+    return None
+
+
+def _coerce_int(value: Any) -> int | None:
+    """Strictly interpret integer port literals without treating bools as ints."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if re.fullmatch(r"-?[0-9]+", stripped):
+            return int(stripped)
+    return None
+
+
+def _is_wildcard_cidr(cidr: str) -> bool:
+    """Return True if ``cidr`` represents all IPv4 (0.0.0.0/0) or IPv6 (::/0)."""
+    try:
+        network = ipaddress.ip_network(cidr.strip(), strict=False)
+    except ValueError:
+        return False
+    return network.prefixlen == 0
+
+
+def _unwrap_heredoc(raw: str) -> str:
+    """Unwrap an HCL heredoc literal (``<<EOF`` / ``<<-EOF``) if present."""
+    match = _HEREDOC_RE.match(raw.strip())
+    if not match:
+        return raw
+    indented, _tag, body = match.groups()
+    if indented:
+        return textwrap.dedent(body)
+    return body
+
+
+def _make_attr_equals(params: dict[str, Any]) -> Callable[[Resource], RuleStatus]:
+    path_raw = params.get("path")
+    if (
+        not isinstance(path_raw, list)
+        or not path_raw
+        or not all(isinstance(p, str) and p for p in path_raw)
+    ):
+        raise RuleSchemaError("attr_equals requires non-empty string list 'path'")
+    if "expected" not in params:
+        raise RuleSchemaError("attr_equals requires 'expected'")
+    expected = params["expected"]
+    if not isinstance(expected, (bool, str, int)):
+        raise RuleSchemaError("attr_equals 'expected' must be bool, str, or int")
+    case_sensitive = params.get("case_sensitive", True)
+    if not isinstance(case_sensitive, bool):
+        raise RuleSchemaError("attr_equals 'case_sensitive' must be bool")
+    path = tuple(path_raw)
+
+    def _eval(resource: Resource) -> RuleStatus:
+        leaves = _walk_values(resource.attributes, path)
+        statuses: list[RuleStatus] = []
+        for leaf in leaves:
+            if leaf is _MISSING or leaf is None or _is_hcl_expression(leaf):
+                statuses.append("unknown")
+                continue
+            if isinstance(expected, bool):
+                coerced = _coerce_bool(leaf)
+                if coerced is None:
+                    statuses.append("unknown")
+                else:
+                    statuses.append("pass" if coerced is expected else "fail")
+            elif isinstance(expected, int):
+                coerced_int = _coerce_int(leaf)
+                if coerced_int is None:
+                    statuses.append("unknown")
+                else:
+                    statuses.append("pass" if coerced_int == expected else "fail")
+            else:
+                if not isinstance(leaf, str):
+                    statuses.append("unknown")
+                    continue
+                left = leaf if case_sensitive else leaf.lower()
+                right = expected if case_sensitive else expected.lower()
+                statuses.append("pass" if left == right else "fail")
+        return _combine_statuses(statuses)
+
+    return _eval
+
+
+def _make_all_attrs_true(params: dict[str, Any]) -> Callable[[Resource], RuleStatus]:
+    attrs_raw = params.get("attrs")
+    if (
+        not isinstance(attrs_raw, list)
+        or not attrs_raw
+        or not all(isinstance(a, str) and a for a in attrs_raw)
+    ):
+        raise RuleSchemaError("all_attrs_true requires non-empty string list 'attrs'")
+    attrs = tuple(attrs_raw)
+
+    def _eval(resource: Resource) -> RuleStatus:
+        statuses: list[RuleStatus] = []
+        for attr in attrs:
+            if attr not in resource.attributes:
+                statuses.append("unknown")
+                continue
+            raw_val = resource.attributes[attr]
+            if raw_val is None or _is_hcl_expression(raw_val):
+                statuses.append("unknown")
+                continue
+            coerced = _coerce_bool(raw_val)
+            if coerced is None:
+                statuses.append("unknown")
+            elif coerced:
+                statuses.append("pass")
+            else:
+                statuses.append("fail")
+        return _combine_statuses(statuses)
+
+    return _eval
+
+
+def _make_attr_in(params: dict[str, Any]) -> Callable[[Resource], RuleStatus]:
+    path_raw = params.get("path")
+    allowed_raw = params.get("allowed")
+    if (
+        not isinstance(path_raw, list)
+        or not path_raw
+        or not all(isinstance(p, str) and p for p in path_raw)
+    ):
+        raise RuleSchemaError("attr_in requires non-empty string list 'path'")
+    if (
+        not isinstance(allowed_raw, list)
+        or not allowed_raw
+        or not all(isinstance(v, str) for v in allowed_raw)
+    ):
+        raise RuleSchemaError("attr_in requires non-empty string list 'allowed'")
+    case_sensitive = params.get("case_sensitive", True)
+    if not isinstance(case_sensitive, bool):
+        raise RuleSchemaError("attr_in 'case_sensitive' must be bool")
+    path = tuple(path_raw)
+    allowed = {v if case_sensitive else v.lower() for v in allowed_raw}
+
+    def _eval(resource: Resource) -> RuleStatus:
+        leaves = _walk_values(resource.attributes, path)
+        statuses: list[RuleStatus] = []
+        for leaf in leaves:
+            if leaf is _MISSING or leaf is None or _is_hcl_expression(leaf):
+                statuses.append("unknown")
+                continue
+            if not isinstance(leaf, str):
+                statuses.append("unknown")
+                continue
+            candidate = leaf if case_sensitive else leaf.lower()
+            statuses.append("pass" if candidate in allowed else "fail")
+        return _combine_statuses(statuses)
+
+    return _eval
+
+
+def _make_attr_not_in(params: dict[str, Any]) -> Callable[[Resource], RuleStatus]:
+    path_raw = params.get("path")
+    forbidden_raw = params.get("forbidden")
+    if (
+        not isinstance(path_raw, list)
+        or not path_raw
+        or not all(isinstance(p, str) and p for p in path_raw)
+    ):
+        raise RuleSchemaError("attr_not_in requires non-empty string list 'path'")
+    if (
+        not isinstance(forbidden_raw, list)
+        or not forbidden_raw
+        or not all(isinstance(v, str) for v in forbidden_raw)
+    ):
+        raise RuleSchemaError("attr_not_in requires non-empty string list 'forbidden'")
+    case_sensitive = params.get("case_sensitive", True)
+    if not isinstance(case_sensitive, bool):
+        raise RuleSchemaError("attr_not_in 'case_sensitive' must be bool")
+    path = tuple(path_raw)
+    forbidden = {
+        v.strip() if case_sensitive else v.strip().lower() for v in forbidden_raw
+    }
+
+    def _eval(resource: Resource) -> RuleStatus:
+        leaves = _walk_values(resource.attributes, path)
+        statuses: list[RuleStatus] = []
+        for leaf in leaves:
+            if leaf is _MISSING or leaf is None or _is_hcl_expression(leaf):
+                statuses.append("unknown")
+                continue
+            if not isinstance(leaf, str):
+                statuses.append("unknown")
+                continue
+            candidate = leaf.strip() if case_sensitive else leaf.strip().lower()
+            statuses.append("fail" if candidate in forbidden else "pass")
+        return _combine_statuses(statuses)
+
+    return _eval
+
+
+def _eval_cidr_list(raw_cidrs: Any) -> tuple[bool, bool]:
+    """Return ``(has_open_cidr, has_unknown_cidr)`` for a CIDR list attribute."""
+    if _is_hcl_expression(raw_cidrs):
+        return False, True
+    if not isinstance(raw_cidrs, list):
+        return False, True
+    has_open = False
+    has_unknown = False
+    for entry in raw_cidrs:
+        if not isinstance(entry, str) or _is_hcl_expression(entry):
+            has_unknown = True
+            continue
+        if _is_wildcard_cidr(entry):
+            has_open = True
+    return has_open, has_unknown
+
+
+def _eval_sg_ingress_rule(rule: Any, target_port: int) -> RuleStatus:
+    """Evaluate a single security-group ingress rule dict against ``target_port``."""
+    if not isinstance(rule, dict):
+        return "unknown"
+
+    raw_protocol = rule.get("protocol")
+    if (
+        raw_protocol is None
+        or isinstance(raw_protocol, bool)
+        or not isinstance(raw_protocol, (str, int))
+        or _is_hcl_expression(raw_protocol)
+    ):
+        return "unknown"
+    protocol = str(raw_protocol).strip().lower()
+
+    is_all_protocols = protocol in ("-1", "all")
+    is_tcp = protocol in ("tcp", "6")
+    if not is_all_protocols and not is_tcp:
+        return "pass"
+
+    if is_tcp:
+        from_port = _coerce_int(rule.get("from_port"))
+        to_port = _coerce_int(rule.get("to_port"))
+        if from_port is None or to_port is None:
+            return "unknown"
+        if from_port > to_port:
+            return "unknown"
+        if not (from_port <= target_port <= to_port):
+            return "pass"
+
+    has_cidr_attr = False
+    has_open = False
+    has_unknown = False
+    for attr_name in ("cidr_blocks", "ipv6_cidr_blocks"):
+        if attr_name in rule and rule[attr_name] is not None:
+            has_cidr_attr = True
+            attr_open, attr_unknown = _eval_cidr_list(rule[attr_name])
+            has_open = has_open or attr_open
+            has_unknown = has_unknown or attr_unknown
+
+    if has_open:
+        return "fail"
+    if has_unknown:
+        return "unknown"
+    if has_cidr_attr:
+        return "pass"
+
+    if (
+        any(
+            rule.get(alt) is not None
+            for alt in (
+                "security_groups",
+                "source_security_group_id",
+                "prefix_list_ids",
+            )
+        )
+        or _coerce_bool(rule.get("self")) is True
+    ):
+        return "pass"
+
+    return "unknown"
+
+
+def _make_sg_no_open_ingress_port(
+    params: dict[str, Any],
+) -> Callable[[Resource], RuleStatus]:
+    port = params.get("port")
+    if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+        raise RuleSchemaError(
+            "sg_no_open_ingress_port requires integer 'port' in 1..65535"
+        )
+
+    def _eval(resource: Resource) -> RuleStatus:
+        if resource.resource_type == "aws_security_group_rule":
+            rule_type = resource.attributes.get("type")
+            if rule_type is None or _is_hcl_expression(rule_type):
+                return "unknown"
+            if not isinstance(rule_type, str):
+                return "unknown"
+            lowered_type = rule_type.strip().lower()
+            if lowered_type == "egress":
+                return "pass"
+            if lowered_type != "ingress":
+                return "unknown"
+            return _eval_sg_ingress_rule(resource.attributes, port)
+
+        ingress = resource.attributes.get("ingress")
+        if ingress is None or _is_hcl_expression(ingress):
+            return "unknown"
+        if isinstance(ingress, dict):
+            return _eval_sg_ingress_rule(ingress, port)
+        if not isinstance(ingress, list):
+            return "unknown"
+        if not ingress:
+            return "pass"
+        return _combine_statuses(
+            [_eval_sg_ingress_rule(item, port) for item in ingress]
+        )
+
+    return _eval
+
+
+def _make_iam_no_wildcard_allow(
+    params: dict[str, Any],
+) -> Callable[[Resource], RuleStatus]:
+    policy_attr = params.get("policy_attr", "policy")
+    if not isinstance(policy_attr, str) or not policy_attr:
+        raise RuleSchemaError(
+            "iam_no_wildcard_allow 'policy_attr' must be a non-empty string"
+        )
+
+    def _eval(resource: Resource) -> RuleStatus:
+        raw_policy = resource.attributes.get(policy_attr)
+        if raw_policy is None or _is_hcl_expression(raw_policy):
+            return "unknown"
+        if not isinstance(raw_policy, str):
+            return "unknown"
+
+        unwrapped = _unwrap_heredoc(raw_policy).replace("$$", "$")
+        try:
+            doc = strict_json_loads(unwrapped)
+        except (json.JSONDecodeError, ValueError):
+            return "unknown"
+
+        if not isinstance(doc, dict) or "Statement" not in doc:
+            return "unknown"
+
+        raw_statements = doc["Statement"]
+        if isinstance(raw_statements, dict):
+            statements = [raw_statements]
+        elif isinstance(raw_statements, list):
+            statements = raw_statements
+        else:
+            return "unknown"
+
+        if not statements:
+            return "pass"
+
+        statuses: list[RuleStatus] = []
+        for stmt in statements:
+            if not isinstance(stmt, dict):
+                statuses.append("unknown")
+                continue
+            effect = stmt.get("Effect")
+            if not isinstance(effect, str):
+                statuses.append("unknown")
+                continue
+            if effect.strip().lower() != "allow":
+                statuses.append("pass")
+                continue
+            if "NotAction" in stmt:
+                statuses.append("fail")
+                continue
+            action = stmt.get("Action")
+            if action is None:
+                statuses.append("unknown")
+                continue
+            if isinstance(action, str):
+                statuses.append("fail" if action.strip() in ("*", "*:*") else "pass")
+                continue
+            if not isinstance(action, list):
+                statuses.append("unknown")
+                continue
+            action_statuses: list[RuleStatus] = []
+            for item in action:
+                if not isinstance(item, str):
+                    action_statuses.append("unknown")
+                elif item.strip() in ("*", "*:*"):
+                    action_statuses.append("fail")
+                else:
+                    action_statuses.append("pass")
+            statuses.append(_combine_statuses(action_statuses))
+        return _combine_statuses(statuses)
+
+    return _eval
+
+
+_CHECK_BUILDERS: dict[
+    str, Callable[[dict[str, Any]], Callable[[Resource], RuleStatus]]
+] = {
+    "all_attrs_true": _make_all_attrs_true,
+    "attr_equals": _make_attr_equals,
+    "attr_in": _make_attr_in,
+    "attr_not_in": _make_attr_not_in,
+    "iam_no_wildcard_allow": _make_iam_no_wildcard_allow,
+    "sg_no_open_ingress_port": _make_sg_no_open_ingress_port,
+}
+
+
+def compile_declarative_rules(raw_rules: Any) -> tuple[DeclarativeRule, ...]:
+    """Validate and compile declarative rule objects from ``rules.json``."""
+    if not isinstance(raw_rules, list):
+        raise RuleSchemaError("rules.json must contain a JSON array")
+
+    compiled: list[DeclarativeRule] = []
+    seen_ids: set[str] = set()
+
+    for idx, entry in enumerate(raw_rules):
+        label = f"rules[{idx}]"
+        if not isinstance(entry, dict):
+            raise RuleSchemaError(f"{label} must be a JSON object")
+
+        rule_id = entry.get("id")
+        if not isinstance(rule_id, str) or not RULE_ID_RE.fullmatch(rule_id):
+            raise RuleSchemaError(
+                f"{label}.id must match {RULE_ID_RE.pattern!r}, got {rule_id!r}"
+            )
+        if rule_id in seen_ids:
+            raise RuleSchemaError(f"Duplicate rule id {rule_id!r} in rules.json")
+        seen_ids.add(rule_id)
+
+        version = entry.get("version")
+        if not isinstance(version, str) or not version.strip():
+            raise RuleSchemaError(f"{rule_id}: 'version' must be a non-empty string")
+
+        provider = entry.get("provider")
+        if not isinstance(provider, str) or not provider.strip():
+            raise RuleSchemaError(f"{rule_id}: 'provider' must be a non-empty string")
+
+        resource_types = entry.get("resource_types")
+        if (
+            not isinstance(resource_types, list)
+            or not resource_types
+            or not all(isinstance(rt, str) and rt.strip() for rt in resource_types)
+        ):
+            raise RuleSchemaError(
+                f"{rule_id}: 'resource_types' must be a non-empty list of strings"
+            )
+
+        severity = entry.get("severity")
+        if not isinstance(severity, str) or severity not in VALID_SEVERITIES:
+            raise RuleSchemaError(
+                f"{rule_id}: 'severity' must be one of {VALID_SEVERITIES}, got {severity!r}"
+            )
+
+        title = entry.get("title", "")
+        if not isinstance(title, str):
+            raise RuleSchemaError(f"{rule_id}: 'title' must be a string")
+
+        message = entry.get("message", "")
+        if not isinstance(message, str):
+            raise RuleSchemaError(f"{rule_id}: 'message' must be a string")
+
+        cis_control = entry.get("cis_control", "")
+        if not isinstance(cis_control, str):
+            raise RuleSchemaError(f"{rule_id}: 'cis_control' must be a string")
+
+        check = entry.get("check")
+        if not isinstance(check, dict):
+            raise RuleSchemaError(f"{rule_id}: 'check' must be a JSON object")
+
+        kind = check.get("kind")
+        if not isinstance(kind, str) or kind not in _CHECK_BUILDERS:
+            raise RuleSchemaError(
+                f"{rule_id}: unsupported check kind {kind!r}; expected one of {sorted(_CHECK_BUILDERS)}"
+            )
+
+        params = check.get("params", {})
+        if not isinstance(params, dict):
+            raise RuleSchemaError(f"{rule_id}: check 'params' must be a JSON object")
+
+        try:
+            evaluator = _CHECK_BUILDERS[kind](params)
+        except RuleSchemaError as exc:
+            raise RuleSchemaError(f"{rule_id}: {exc}") from exc
+
+        compiled.append(
+            DeclarativeRule(
+                id=rule_id,
+                provider=provider,
+                resource_types=tuple(resource_types),
+                severity=severity,  # type: ignore[arg-type]
+                version=version,
+                evaluator=evaluator,
+                message=message,
+                title=title,
+                cis_control=cis_control,
+            )
+        )
+
+    return tuple(sorted(compiled, key=lambda r: (r.id, r.version)))

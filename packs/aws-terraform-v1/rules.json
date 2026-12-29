@@ -1,0 +1,268 @@
+[
+  {
+    "check": {
+      "kind": "attr_equals",
+      "params": {
+        "case_sensitive": true,
+        "expected": "Enabled",
+        "path": [
+          "versioning_configuration",
+          "status"
+        ]
+      }
+    },
+    "cis_control": "CIS AWS v3.0 2.1.4",
+    "id": "KIAC-AWS-001",
+    "message": "S3 bucket versioning is not set to Enabled; enable versioning in aws_s3_bucket_versioning.",
+    "provider": "aws",
+    "resource_types": [
+      "aws_s3_bucket_versioning"
+    ],
+    "severity": "medium",
+    "title": "S3 bucket versioning enabled",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "all_attrs_true",
+      "params": {
+        "attrs": [
+          "block_public_acls",
+          "block_public_policy",
+          "ignore_public_acls",
+          "restrict_public_buckets"
+        ]
+      }
+    },
+    "cis_control": "CIS AWS v3.0 2.1.1",
+    "id": "KIAC-AWS-002",
+    "message": "S3 bucket public access block must set block_public_acls, block_public_policy, ignore_public_acls, and restrict_public_buckets to true.",
+    "provider": "aws",
+    "resource_types": [
+      "aws_s3_bucket_public_access_block"
+    ],
+    "severity": "high",
+    "title": "S3 bucket public access block enabled",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "attr_in",
+      "params": {
+        "allowed": [
+          "AES256",
+          "aws:kms",
+          "aws:kms:dsse"
+        ],
+        "case_sensitive": true,
+        "path": [
+          "rule",
+          "apply_server_side_encryption_by_default",
+          "sse_algorithm"
+        ]
+      }
+    },
+    "cis_control": "CIS AWS v3.0 2.1.3",
+    "id": "KIAC-AWS-003",
+    "message": "S3 bucket default server-side encryption must configure sse_algorithm as AES256, aws:kms, or aws:kms:dsse.",
+    "provider": "aws",
+    "resource_types": [
+      "aws_s3_bucket_server_side_encryption_configuration"
+    ],
+    "severity": "high",
+    "title": "S3 bucket server-side encryption configured",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "attr_not_in",
+      "params": {
+        "case_sensitive": false,
+        "forbidden": [
+          "public-read",
+          "public-read-write"
+        ],
+        "path": [
+          "acl"
+        ]
+      }
+    },
+    "cis_control": "CIS AWS v3.0 2.1.1",
+    "id": "KIAC-AWS-004",
+    "message": "S3 bucket ACL must not be public-read or public-read-write.",
+    "provider": "aws",
+    "resource_types": [
+      "aws_s3_bucket",
+      "aws_s3_bucket_acl"
+    ],
+    "severity": "high",
+    "title": "S3 bucket ACL not public",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "attr_equals",
+      "params": {
+        "expected": true,
+        "path": [
+          "encrypted"
+        ]
+      }
+    },
+    "cis_control": "CIS AWS v3.0 2.2.1",
+    "id": "KIAC-AWS-005",
+    "message": "EBS volume encryption at rest is not enabled; set encrypted = true.",
+    "provider": "aws",
+    "resource_types": [
+      "aws_ebs_volume"
+    ],
+    "severity": "high",
+    "title": "EBS volume encryption enabled",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "sg_no_open_ingress_port",
+      "params": {
+        "port": 22
+      }
+    },
+    "cis_control": "CIS AWS v3.0 5.1",
+    "id": "KIAC-AWS-006",
+    "message": "Security group ingress must not allow SSH (port 22) from 0.0.0.0/0 or ::/0.",
+    "provider": "aws",
+    "resource_types": [
+      "aws_security_group",
+      "aws_security_group_rule"
+    ],
+    "severity": "high",
+    "title": "Security group ingress restricts SSH",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "sg_no_open_ingress_port",
+      "params": {
+        "port": 3389
+      }
+    },
+    "cis_control": "CIS AWS v3.0 5.2",
+    "id": "KIAC-AWS-007",
+    "message": "Security group ingress must not allow RDP (port 3389) from 0.0.0.0/0 or ::/0.",
+    "provider": "aws",
+    "resource_types": [
+      "aws_security_group",
+      "aws_security_group_rule"
+    ],
+    "severity": "high",
+    "title": "Security group ingress restricts RDP",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "attr_equals",
+      "params": {
+        "case_sensitive": true,
+        "expected": "required",
+        "path": [
+          "metadata_options",
+          "http_tokens"
+        ]
+      }
+    },
+    "cis_control": "N/A",
+    "id": "KIAC-AWS-008",
+    "message": "EC2 instance must require IMDSv2 by setting metadata_options.http_tokens = \"required\".",
+    "provider": "aws",
+    "resource_types": [
+      "aws_instance"
+    ],
+    "severity": "high",
+    "title": "EC2 instance requires IMDSv2",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "attr_equals",
+      "params": {
+        "expected": true,
+        "path": [
+          "enable_log_file_validation"
+        ]
+      }
+    },
+    "cis_control": "CIS AWS v3.0 3.1",
+    "id": "KIAC-AWS-009",
+    "message": "CloudTrail log file validation is not enabled; set enable_log_file_validation = true.",
+    "provider": "aws",
+    "resource_types": [
+      "aws_cloudtrail"
+    ],
+    "severity": "medium",
+    "title": "CloudTrail log file validation enabled",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "attr_equals",
+      "params": {
+        "expected": true,
+        "path": [
+          "is_multi_region_trail"
+        ]
+      }
+    },
+    "cis_control": "CIS AWS v3.0 3.1",
+    "id": "KIAC-AWS-010",
+    "message": "CloudTrail multi-region logging is not enabled; set is_multi_region_trail = true.",
+    "provider": "aws",
+    "resource_types": [
+      "aws_cloudtrail"
+    ],
+    "severity": "high",
+    "title": "CloudTrail multi-region trail enabled",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "iam_no_wildcard_allow",
+      "params": {
+        "policy_attr": "policy"
+      }
+    },
+    "cis_control": "CIS AWS v3.0 1.16",
+    "id": "KIAC-AWS-011",
+    "message": "IAM policy must not grant Effect = \"Allow\" with wildcard Action = \"*\" or \"*:*\", or with NotAction.",
+    "provider": "aws",
+    "resource_types": [
+      "aws_iam_policy",
+      "aws_iam_role_policy",
+      "aws_iam_user_policy",
+      "aws_iam_group_policy"
+    ],
+    "severity": "critical",
+    "title": "IAM policy disallows wildcard Allow action",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "attr_equals",
+      "params": {
+        "expected": true,
+        "path": [
+          "storage_encrypted"
+        ]
+      }
+    },
+    "cis_control": "N/A",
+    "id": "KIAC-AWS-012",
+    "message": "RDS DB instance storage encryption is not enabled; set storage_encrypted = true.",
+    "provider": "aws",
+    "resource_types": [
+      "aws_db_instance"
+    ],
+    "severity": "high",
+    "title": "RDS DB instance encryption at rest enabled",
+    "version": "1.0.0"
+  }
+]

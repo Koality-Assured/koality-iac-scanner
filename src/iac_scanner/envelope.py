@@ -41,9 +41,23 @@ def _reject_json_constant(token: str) -> Any:
     raise ValueError(f"Non-standard JSON constant not allowed: {token!r}")
 
 
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject duplicate object keys in JSON (including Unicode-escaped collisions)."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON object key not allowed: {key!r}")
+        result[key] = value
+    return result
+
+
 def strict_json_loads(text: str) -> Any:
-    """Parse JSON strictly per RFC 8259, rejecting NaN/Infinity/-Infinity."""
-    return json.loads(text, parse_constant=_reject_json_constant)
+    """Parse JSON strictly per RFC 8259, rejecting non-standard constants and duplicate keys."""
+    return json.loads(
+        text,
+        parse_constant=_reject_json_constant,
+        object_pairs_hook=_reject_duplicate_json_keys,
+    )
 
 
 def sha256_hex(text: str) -> str:

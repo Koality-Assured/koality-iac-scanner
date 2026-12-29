@@ -20,18 +20,19 @@
 
 ---
 
-## Status: Slice 0 (Foundation)
+## Status: Slice 0 + Slice 1 POC Subset (12 / 40–60 Rules)
 
-This repository implements **Slice 0** of `koality-iac-scanner`:
+This repository implements **Slice 0** and the **Slice 1 POC subset** of `koality-iac-scanner`:
 
 - **Terraform parse layer** for `.tf` (HCL2 via `python-hcl2`) and `.tf.json` (strict RFC 8259 JSON) into a normalized `Resource` model carrying `provider`, `resource_type`, `name`, `address`, `attributes`, `file_path` (relative POSIX, traversal-rejected), `start_line`, and `end_line`.
-- **Rule interface & versioned empty pack**: `Rule` protocol (`id`, `provider`, `resource_types`, `severity`, `evaluate(model) -> pass | fail | unknown`, `version`) and a separate checksum-verified empty rule pack at [`packs/empty-pack/`](packs/empty-pack/).
+- **Per-resource declarative rule engine**: `DeclarativeRule` / `ResourceRule` evaluate each matching resource independently (`pass` | `fail` | `unknown`) from validated JSON definitions with zero `eval`/`exec`. Multiple resources of the same type each produce their own finding.
+- **Versioned AWS Terraform rule pack (`aws-terraform-v1` v1.0.0)**: ships **12 stable-ID `KIAC-AWS-*` rules** (`KIAC-AWS-001`–`KIAC-AWS-012`) with SHA-256 manifest + strict directory verification — see the [Rule Catalog](packs/aws-terraform-v1/CATALOG.md). The empty Slice 0 pack remains available at [`packs/empty-pack/`](packs/empty-pack/) via `--pack`.
 - **Shared findings envelope v0 emitter**: validates output against the vendored schema at [`schemas/findings-envelope-v0.schema.json`](schemas/findings-envelope-v0.schema.json) (`Koality-Assured/koality-findings-normalizer@fb3e585`), embeds the pack version in `pack` and `ext_iac_pack_version`, and emits deterministic SHA-256 `finding_id`, `evidence_hash`, and `ingested_at` (`1970-01-01T00:00:00Z` default).
 - **Strict RFC 8259 JSON & deterministic output**: sorted keys, 2-space indent, LF line endings, trailing newline, rejecting `NaN`/`Infinity`/`-Infinity`.
 - **`koality-iac-scanner` CLI** (`scan` subcommand) with fixed exit codes (`0` clean, `1` findings at/above gate, `2` usage/parse error).
 - **No LLM calls and no network calls** anywhere in the scan path.
 
-Rule packs with concrete checks, CloudFormation/Kubernetes parsers, engagement policy files, compliance crosswalks, and container release automation are **not implemented yet** — see [Roadmap](#roadmap) below. Rule IDs will use the `KIAC-` prefix and are **not** interchangeable with Checkov `CKV_*` or Trivy `AVD-*` IDs.
+Rule IDs use the `KIAC-` prefix and are **not** interchangeable with Checkov `CKV_*` or Trivy `AVD-*` IDs. Remaining Slice 1 rules, CloudFormation/Kubernetes parsers, engagement policy files, full compliance crosswalks, and container release automation are **not implemented yet** — see [Roadmap](#roadmap) below.
 
 ## Install
 
@@ -43,14 +44,27 @@ cd koality-iac-scanner
 python -m pip install -e ".[dev]"
 ```
 
+## One-Command Demo
+
+Scan the synthetic deliberately misconfigured Terraform fixture (triggers all 12 `KIAC-AWS-*` rules, exits `1`):
+
+```bash
+koality-iac-scanner scan tests/fixtures/tf_misconfigured_demo --offline
+```
+
+Rule catalog and CIS AWS v3.0 seed references: [`packs/aws-terraform-v1/CATALOG.md`](packs/aws-terraform-v1/CATALOG.md).
+
 ## CLI Usage
 
 ```bash
-# Scan a directory with the bundled empty rule pack (Slice 0 default)
+# Scan a directory with the bundled aws-terraform-v1 rule pack (default)
 koality-iac-scanner scan path/to/terraform --offline
 
+# Scan with the Slice 0 empty rule pack
+koality-iac-scanner scan path/to/terraform --pack packs/empty-pack --offline
+
 # Write deterministic envelope v0 JSON to a file
-koality-iac-scanner scan path/to/terraform --pack packs/empty-pack --offline --out findings.json
+koality-iac-scanner scan path/to/terraform --offline --out findings.json
 
 # Stamp an explicit RFC 3339 UTC ingestion timestamp
 koality-iac-scanner scan path/to/terraform --ingested-at 2026-12-28T12:00:00Z --out findings.json
@@ -85,12 +99,12 @@ pytest tests
 pip-audit
 ```
 
-## Roadmap (Not Yet Implemented)
+## Roadmap
 
 | Slice | Scope | Status |
 | --- | --- | --- |
 | Slice 0 | Terraform `.tf`/`.tf.json` parser, normalized `Resource` model, `Rule` protocol, empty checksum-verified pack, envelope v0 emitter, CLI, Dockerfile | **Implemented** |
-| Slice 1 | Terraform rule pack v1 (40–60 stable `KIAC-` rules seeded from CIS AWS v3.0) | Planned |
+| Slice 1 | Terraform rule pack v1 (40–60 stable `KIAC-` rules seeded from CIS AWS v3.0) | **POC Subset (12/40–60)** |
 | Slice 2 | CloudFormation YAML/JSON and Kubernetes manifest parsers | Planned |
 | Slice 3 | Per-engagement policy YAML (severity overrides, exclusions, suppressions with expiry) | Planned |
 | Slice 4 | Severity mapping and CIS compliance crosswalk catalog | Planned |

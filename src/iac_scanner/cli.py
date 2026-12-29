@@ -49,7 +49,7 @@ def _cmd_scan(argv: Sequence[str]) -> int:
         "--pack",
         dest="pack_path",
         default=None,
-        help="Path to local versioned rule pack directory (defaults to bundled empty-pack).",
+        help="Path to local versioned rule pack directory (defaults to bundled aws-terraform-v1).",
     )
     parser.add_argument(
         "--out",

@@ -15,11 +15,13 @@ from iac_scanner.paths import (
     normalize_relative_posix_path,
     validate_relative_posix_path,
 )
+from iac_scanner.rules import RuleSchemaError, compile_declarative_rules
 
 MANIFEST_FILENAME = "manifest.json"
 SHA256SUMS_FILENAME = "SHA256SUMS"
 RULES_FILENAME = "rules.json"
-DEFAULT_PACK_NAME = "empty-pack"
+DEFAULT_PACK_NAME = "aws-terraform-v1"
+EMPTY_PACK_NAME = "empty-pack"
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 
@@ -105,23 +107,47 @@ def _verify_sha256sums_file(pack_dir: Path, required_files: set[str]) -> None:
             f"{SHA256SUMS_FILENAME} is missing required entries: {', '.join(missing)}"
         )
 
+    actual_files: set[str] = set()
+    for entry in pack_dir.rglob("*"):
+        if not entry.is_file():
+            continue
+        rel = normalize_relative_posix_path(entry, pack_dir)
+        if rel == SHA256SUMS_FILENAME:
+            continue
+        actual_files.add(rel)
 
-def default_empty_pack_dir() -> Path:
-    """Locate the bundled empty rule pack in a wheel installation or source checkout."""
-    try:
-        pkg_pack = (
-            importlib.resources.files("iac_scanner") / "packs" / DEFAULT_PACK_NAME
+    unverified = sorted(actual_files - covered)
+    if unverified:
+        raise PackError(
+            f"Rule pack contains unverified files not listed in {SHA256SUMS_FILENAME}: "
+            f"{', '.join(unverified)}"
         )
+
+
+def _bundled_pack_dir(pack_name: str) -> Path:
+    """Locate a bundled rule pack in a wheel installation or source checkout."""
+    try:
+        pkg_pack = importlib.resources.files("iac_scanner") / "packs" / pack_name
         if pkg_pack.is_dir():
             return Path(str(pkg_pack))
     except (ModuleNotFoundError, FileNotFoundError, TypeError):
         pass
 
-    repo_pack = Path(__file__).resolve().parents[2] / "packs" / DEFAULT_PACK_NAME
+    repo_pack = Path(__file__).resolve().parents[2] / "packs" / pack_name
     if repo_pack.is_dir():
         return repo_pack
 
-    raise PackError(f"Could not locate bundled rule pack '{DEFAULT_PACK_NAME}'")
+    raise PackError(f"Could not locate bundled rule pack '{pack_name}'")
+
+
+def default_pack_dir() -> Path:
+    """Locate the default bundled rule pack (``aws-terraform-v1``)."""
+    return _bundled_pack_dir(DEFAULT_PACK_NAME)
+
+
+def default_empty_pack_dir() -> Path:
+    """Locate the bundled empty rule pack (``empty-pack``)."""
+    return _bundled_pack_dir(EMPTY_PACK_NAME)
 
 
 def validate_pack_source_arg(pack_arg: str) -> Path:
@@ -184,16 +210,38 @@ def load_rule_pack(pack_dir: Path) -> RulePack:
 
     _verify_sha256sums_file(pack_dir, required_sums)
 
-    if rules_raw:
+    rules_path = pack_dir / RULES_FILENAME
+    compiled_rules: tuple[Rule, ...] = ()
+    if rules_path.is_file():
+        try:
+            raw_rules = strict_json_loads(rules_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            raise PackError(f"Invalid {RULES_FILENAME} in {pack_dir}: {exc}") from exc
+        try:
+            compiled_rules = compile_declarative_rules(raw_rules)
+        except RuleSchemaError as exc:
+            raise PackError(
+                f"Invalid rule definition in {RULES_FILENAME}: {exc}"
+            ) from exc
+
+    if not all(isinstance(item, str) and item.strip() for item in rules_raw):
         raise PackError(
-            f"Rule pack '{name}@{version}' declares {len(rules_raw)} rule(s), "
-            "but Slice 0 supports empty rule packs only (Slice 1 adds rule loaders)."
+            "Rule pack manifest 'rules' array must contain non-empty string rule IDs"
+        )
+    if len(set(rules_raw)) != len(rules_raw):
+        raise PackError("Rule pack manifest 'rules' array contains duplicate rule IDs")
+    manifest_rule_ids = sorted(rules_raw)
+    compiled_rule_ids = sorted(rule.id for rule in compiled_rules)
+    if manifest_rule_ids != compiled_rule_ids:
+        raise PackError(
+            f"Rule pack manifest 'rules' {manifest_rule_ids!r} does not match "
+            f"{RULES_FILENAME} IDs {compiled_rule_ids!r}"
         )
 
     return RulePack(
         name=name,
         version=version,
-        rules=(),
+        rules=compiled_rules,
         manifest_sha256=_sha256_file(manifest_path),
         pack_dir=pack_dir,
     )

@@ -13,15 +13,18 @@ import pytest
 from iac_scanner import cli
 from iac_scanner.envelope import strict_json_loads, validate_envelope
 from iac_scanner.models import FunctionRule
-from iac_scanner.pack import RulePack
+from iac_scanner.pack import RulePack, default_empty_pack_dir
 
 TESTS_DIR = Path(__file__).resolve().parent
 FIXTURES_DIR = TESTS_DIR / "fixtures"
 GOLDEN_DIR = TESTS_DIR / "golden"
+EMPTY_PACK = str(default_empty_pack_dir())
 
 
 def test_cli_matches_golden_envelope(capsys: pytest.CaptureFixture[str]) -> None:
-    rc = cli.main(["scan", str(FIXTURES_DIR / "tf_basic"), "--offline"])
+    rc = cli.main(
+        ["scan", str(FIXTURES_DIR / "tf_basic"), "--pack", EMPTY_PACK, "--offline"]
+    )
     captured = capsys.readouterr()
     assert rc == 0
     assert captured.err == ""
@@ -39,6 +42,8 @@ def test_cli_byte_identical_repeated_runs(tmp_path: Path) -> None:
         [
             "scan",
             str(FIXTURES_DIR / "tf_basic"),
+            "--pack",
+            EMPTY_PACK,
             "--offline",
             "--out",
             str(out_a),
@@ -48,6 +53,8 @@ def test_cli_byte_identical_repeated_runs(tmp_path: Path) -> None:
         [
             "scan",
             str(FIXTURES_DIR / "tf_basic"),
+            "--pack",
+            EMPTY_PACK,
             "--offline",
             "--out",
             str(out_b),
@@ -160,6 +167,8 @@ def test_cli_subprocess_stdout_is_lf_and_matches_golden() -> None:
             "iac_scanner.cli",
             "scan",
             str(FIXTURES_DIR / "tf_basic"),
+            "--pack",
+            EMPTY_PACK,
             "--offline",
         ],
         capture_output=True,
@@ -170,6 +179,19 @@ def test_cli_subprocess_stdout_is_lf_and_matches_golden() -> None:
     assert b"\r\n" not in proc.stdout
     golden_bytes = (GOLDEN_DIR / "empty_pack_envelope.json").read_bytes()
     assert proc.stdout == golden_bytes
+
+
+def test_cli_default_pack_is_aws_terraform_v1(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rc = cli.main(["scan", str(FIXTURES_DIR / "tf_basic"), "--offline"])
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert captured.err == ""
+    parsed = strict_json_loads(captured.out)
+    assert validate_envelope(parsed) == []
+    assert parsed["pack"] == {"name": "aws-terraform-v1", "version": "1.0.0"}
+    assert parsed["ext_iac_pack_version"] == "1.0.0"
 
 
 def test_cli_exit_code_2_on_missing_sha256sums(tmp_path: Path) -> None:
