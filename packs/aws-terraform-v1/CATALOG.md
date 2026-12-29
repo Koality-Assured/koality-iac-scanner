@@ -25,7 +25,7 @@ Slice 1 POC subset — **12 deterministic, stable-ID Terraform rules** (`KIAC-AW
 | `KIAC-AWS-008` | `1.0.0` | `high` | EC2 instance requires IMDSv2 | `aws_instance` | N/A (Compute hardening) | `CKV_AWS_79` | Pending Slice 4 |
 | `KIAC-AWS-009` | `1.0.0` | `medium` | CloudTrail log file validation enabled | `aws_cloudtrail` | 3.1 | `CKV_AWS_36`, `CKV_AWS_35` (grouped row — see note) | Pending Slice 4 |
 | `KIAC-AWS-010` | `1.0.0` | `high` | CloudTrail multi-region trail enabled | `aws_cloudtrail` | 3.1 | `CKV_AWS_36`, `CKV_AWS_35` (grouped row — see note) | Pending Slice 4 |
-| `KIAC-AWS-011` | `1.0.0` | `critical` | IAM policy disallows wildcard Allow action | `aws_iam_policy`, `aws_iam_role_policy`, `aws_iam_user_policy`, `aws_iam_group_policy` | 1.16 | `CKV_AWS_109`, `CKV_AWS_111` | Pending Slice 4 |
+| `KIAC-AWS-011` | `1.0.0` | `critical` | IAM policy disallows wildcard Allow action or Allow + NotAction | `aws_iam_policy`, `aws_iam_role_policy`, `aws_iam_user_policy`, `aws_iam_group_policy` | 1.16 | `CKV_AWS_109`, `CKV_AWS_111` | Pending Slice 4 |
 | `KIAC-AWS-012` | `1.0.0` | `high` | RDS DB instance encryption at rest enabled | `aws_db_instance` | N/A (not in seed baseline) | Not listed in seed baseline | Pending Slice 4 |
 
 ## Cross-Reference Notes

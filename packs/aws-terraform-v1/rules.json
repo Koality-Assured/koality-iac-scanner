@@ -232,7 +232,7 @@
     },
     "cis_control": "CIS AWS v3.0 1.16",
     "id": "KIAC-AWS-011",
-    "message": "IAM policy must not grant Effect = \"Allow\" with wildcard Action = \"*\" or \"*:*\".",
+    "message": "IAM policy must not grant Effect = \"Allow\" with wildcard Action = \"*\" or \"*:*\", or with NotAction.",
     "provider": "aws",
     "resource_types": [
       "aws_iam_policy",

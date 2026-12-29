@@ -1042,3 +1042,245 @@ def test_cli_exit_code_0_on_unknown_only_fixture(
     assert validate_envelope(parsed) == []
     assert len(parsed["findings"]) == 1
     assert parsed["findings"][0]["ext_iac_status"] == "unknown"
+
+
+# ---------------------------------------------------------------------------
+# PR #2 antagonistic review regression tests
+# ---------------------------------------------------------------------------
+
+
+def test_major1_strict_json_loads_rejects_duplicate_keys() -> None:
+    with pytest.raises(ValueError, match="Duplicate JSON object key"):
+        strict_json_loads('{"Action": "*", "Action": "s3:GetObject"}')
+    with pytest.raises(ValueError, match="Duplicate JSON object key"):
+        strict_json_loads('{"a": 1, "\\u0061": 2}')
+
+
+def test_major1_iam_policy_duplicate_key_cannot_bypass() -> None:
+    hcl = """
+resource "aws_iam_policy" "dup" {
+  name = "synthetic-dup"
+  policy = <<-EOF
+    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Action":"s3:GetObject","Resource":"*"}]}
+  EOF
+}
+"""
+    rule = _rules_by_id()["KIAC-AWS-011"]
+    assert rule.evaluate_resource(_parse_single_hcl(hcl)) == "unknown"
+
+
+def test_major1_pack_rejects_duplicate_key_manifest(tmp_path: Path) -> None:
+    rules_path = tmp_path / "rules.json"
+    rules_path.write_text("[]\n", encoding="utf-8")
+    rules_sha = hashlib.sha256(rules_path.read_bytes()).hexdigest()
+    manifest_text = (
+        f'{{"checksums": {{"rules.json": "{rules_sha}"}}, '
+        '"name": "a", "name": "b", "rules": [], "schema_version": "0", "version": "0.1.0"}\n'
+    )
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(manifest_text, encoding="utf-8")
+    manifest_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    (tmp_path / "SHA256SUMS").write_text(
+        f"{manifest_sha}  manifest.json\n{rules_sha}  rules.json\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(PackError, match="Duplicate JSON object key"):
+        load_rule_pack(tmp_path)
+
+
+def test_major2_iam_policy_escaped_dollar_variables() -> None:
+    rule = _rules_by_id()["KIAC-AWS-011"]
+
+    scoped_escaped = """
+resource "aws_iam_policy" "ok" {
+  name = "synthetic-ok"
+  policy = <<-EOF
+    {
+      "Version": "2012-10-17",
+      "Statement": [{
+        "Effect": "Allow",
+        "Action": "s3:GetObject",
+        "Resource": "arn:aws:s3:::synthetic/$${aws:username}/*"
+      }]
+    }
+  EOF
+}
+"""
+    assert rule.evaluate_resource(_parse_single_hcl(scoped_escaped)) == "pass"
+
+    wildcard_escaped = """
+resource "aws_iam_policy" "bad" {
+  name = "synthetic-bad"
+  policy = <<-EOF
+    {
+      "Version": "2012-10-17",
+      "Statement": [{
+        "Effect": "Allow",
+        "Action": "*",
+        "Resource": "arn:aws:s3:::synthetic/$${aws:username}/*"
+      }]
+    }
+  EOF
+}
+"""
+    assert rule.evaluate_resource(_parse_single_hcl(wildcard_escaped)) == "fail"
+
+    odd_unescaped = """
+resource "aws_iam_policy" "expr" {
+  name = "synthetic-expr"
+  policy = <<-EOF
+    {
+      "Version": "2012-10-17",
+      "Statement": [{
+        "Effect": "Allow",
+        "Action": "s3:GetObject",
+        "Resource": "arn:aws:s3:::synthetic/$$${var.prefix}/*"
+      }]
+    }
+  EOF
+}
+"""
+    assert rule.evaluate_resource(_parse_single_hcl(odd_unescaped)) == "unknown"
+
+
+def test_major3_minified_tf_json_distinct_finding_and_evidence_hashes(
+    tmp_path: Path,
+) -> None:
+    from iac_scanner.parsers.terraform import parse_terraform_directory
+
+    minified = (
+        '{"resource":{"aws_ebs_volume":{'
+        '"vol_a":{"availability_zone":"us-east-1a","encrypted":false},'
+        '"vol_b":{"availability_zone":"us-east-1b","encrypted":false}'
+        "}}}"
+    )
+    (tmp_path / "main.tf.json").write_text(minified, encoding="utf-8")
+    model = parse_terraform_directory(tmp_path)
+    assert [r.start_line for r in model.resources] == [1, 1]
+
+    rule = _rules_by_id()["KIAC-AWS-005"]
+    envelope, rc = evaluate_model(
+        model, (rule,), pack_name="aws-terraform-v1", pack_version="1.0.0"
+    )
+    assert rc == EXIT_FINDINGS
+    assert validate_envelope(envelope) == []
+    assert len(envelope["findings"]) == 2
+    assert len({f["evidence_hash"] for f in envelope["findings"]}) == 2
+    assert len({f["finding_id"] for f in envelope["findings"]}) == 2
+
+
+def test_major4_iam_action_list_precedence_and_not_action() -> None:
+    rule = _rules_by_id()["KIAC-AWS-011"]
+
+    mixed_fail = """
+resource "aws_iam_policy" "mixed_fail" {
+  name = "synthetic"
+  policy = <<-EOF
+    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":[123,"*"],"Resource":"*"}]}
+  EOF
+}
+"""
+    assert rule.evaluate_resource(_parse_single_hcl(mixed_fail)) == "fail"
+
+    mixed_unknown = """
+resource "aws_iam_policy" "mixed_unknown" {
+  name = "synthetic"
+  policy = <<-EOF
+    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":[123,"s3:GetObject"],"Resource":"*"}]}
+  EOF
+}
+"""
+    assert rule.evaluate_resource(_parse_single_hcl(mixed_unknown)) == "unknown"
+
+    allow_not_action = """
+resource "aws_iam_policy" "not_action" {
+  name = "synthetic"
+  policy = <<-EOF
+    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","NotAction":"iam:*","Resource":"*"}]}
+  EOF
+}
+"""
+    assert rule.evaluate_resource(_parse_single_hcl(allow_not_action)) == "fail"
+
+    deny_not_action = """
+resource "aws_iam_policy" "deny_not_action" {
+  name = "synthetic"
+  policy = <<-EOF
+    {"Version":"2012-10-17","Statement":[{"Effect":"Deny","NotAction":"s3:GetObject","Resource":"*"}]}
+  EOF
+}
+"""
+    assert rule.evaluate_resource(_parse_single_hcl(deny_not_action)) == "pass"
+
+
+def test_minors_sg_self_protocol_and_acl_strip() -> None:
+    ssh_rule = _rules_by_id()["KIAC-AWS-006"]
+    acl_rule = _rules_by_id()["KIAC-AWS-004"]
+
+    self_false = """
+resource "aws_security_group" "sg" {
+  ingress {
+    from_port = 22
+    to_port   = 22
+    protocol  = "tcp"
+    self      = false
+  }
+}
+"""
+    assert ssh_rule.evaluate_resource(_parse_single_hcl(self_false)) == "unknown"
+
+    self_true = """
+resource "aws_security_group" "sg" {
+  ingress {
+    from_port = 22
+    to_port   = 22
+    protocol  = "tcp"
+    self      = true
+  }
+}
+"""
+    assert ssh_rule.evaluate_resource(_parse_single_hcl(self_true)) == "pass"
+
+    bool_protocol = Resource(
+        provider="aws",
+        resource_type="aws_security_group_rule",
+        name="bad_proto",
+        address="aws_security_group_rule.bad_proto",
+        attributes={
+            "type": "ingress",
+            "from_port": 22,
+            "to_port": 22,
+            "protocol": True,
+            "cidr_blocks": ["0.0.0.0/0"],
+        },
+        file_path="sg.tf",
+        start_line=1,
+        end_line=6,
+    )
+    assert ssh_rule.evaluate_resource(bool_protocol) == "unknown"
+
+    list_protocol = Resource(
+        provider="aws",
+        resource_type="aws_security_group_rule",
+        name="list_proto",
+        address="aws_security_group_rule.list_proto",
+        attributes={
+            "type": "ingress",
+            "from_port": 22,
+            "to_port": 22,
+            "protocol": ["tcp"],
+            "cidr_blocks": ["0.0.0.0/0"],
+        },
+        file_path="sg.tf",
+        start_line=1,
+        end_line=6,
+    )
+    assert ssh_rule.evaluate_resource(list_protocol) == "unknown"
+
+    padded_acl = """
+resource "aws_s3_bucket" "b" {
+  bucket = "synthetic"
+  acl    = " public-read "
+}
+"""
+    assert acl_rule.evaluate_resource(_parse_single_hcl(padded_acl)) == "fail"

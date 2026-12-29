@@ -1,7 +1,7 @@
 {
   "checksums": {
-    "CATALOG.md": "b731dab5b0f31529b12ec805ff4a4b7cb54594883deae58a537495a068ea088b",
-    "rules.json": "2058ac249cc180b7e50717504fc90e82cae4755293a80ac9fa8ee892ea1c0f14"
+    "CATALOG.md": "1b2626f52aa84e9c1f5dcda555ec0c94a30009150d8d1b67fcf4d8810dabc030",
+    "rules.json": "6b46301b9869b3778cfb11a05e904e5d75192d5e57143ffbac32ca976e7eaa31"
   },
   "name": "aws-terraform-v1",
   "rules": [

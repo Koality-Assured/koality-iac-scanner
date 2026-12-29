@@ -25,7 +25,7 @@ _HEREDOC_RE = re.compile(
     r"^<<(-)?[ \t]*([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\r?\n(.*?)\r?\n[ \t]*\2[ \t]*$",
     re.DOTALL,
 )
-_EXPRESSION_RE = re.compile(r"\$\{")
+_EXPRESSION_RE = re.compile(r"(?<!\$)(?:\$\$)*\$\{")
 _MISSING = object()
 
 
@@ -264,7 +264,9 @@ def _make_attr_not_in(params: dict[str, Any]) -> Callable[[Resource], RuleStatus
     if not isinstance(case_sensitive, bool):
         raise RuleSchemaError("attr_not_in 'case_sensitive' must be bool")
     path = tuple(path_raw)
-    forbidden = {v if case_sensitive else v.lower() for v in forbidden_raw}
+    forbidden = {
+        v.strip() if case_sensitive else v.strip().lower() for v in forbidden_raw
+    }
 
     def _eval(resource: Resource) -> RuleStatus:
         leaves = _walk_values(resource.attributes, path)
@@ -276,7 +278,7 @@ def _make_attr_not_in(params: dict[str, Any]) -> Callable[[Resource], RuleStatus
             if not isinstance(leaf, str):
                 statuses.append("unknown")
                 continue
-            candidate = leaf if case_sensitive else leaf.lower()
+            candidate = leaf.strip() if case_sensitive else leaf.strip().lower()
             statuses.append("fail" if candidate in forbidden else "pass")
         return _combine_statuses(statuses)
 
@@ -306,7 +308,12 @@ def _eval_sg_ingress_rule(rule: Any, target_port: int) -> RuleStatus:
         return "unknown"
 
     raw_protocol = rule.get("protocol")
-    if raw_protocol is None or _is_hcl_expression(raw_protocol):
+    if (
+        raw_protocol is None
+        or isinstance(raw_protocol, bool)
+        or not isinstance(raw_protocol, (str, int))
+        or _is_hcl_expression(raw_protocol)
+    ):
         return "unknown"
     protocol = str(raw_protocol).strip().lower()
 
@@ -342,14 +349,16 @@ def _eval_sg_ingress_rule(rule: Any, target_port: int) -> RuleStatus:
     if has_cidr_attr:
         return "pass"
 
-    if any(
-        rule.get(alt) is not None
-        for alt in (
-            "security_groups",
-            "source_security_group_id",
-            "self",
-            "prefix_list_ids",
+    if (
+        any(
+            rule.get(alt) is not None
+            for alt in (
+                "security_groups",
+                "source_security_group_id",
+                "prefix_list_ids",
+            )
         )
+        or _coerce_bool(rule.get("self")) is True
     ):
         return "pass"
 
@@ -411,7 +420,7 @@ def _make_iam_no_wildcard_allow(
         if not isinstance(raw_policy, str):
             return "unknown"
 
-        unwrapped = _unwrap_heredoc(raw_policy)
+        unwrapped = _unwrap_heredoc(raw_policy).replace("$$", "$")
         try:
             doc = strict_json_loads(unwrapped)
         except (json.JSONDecodeError, ValueError):
@@ -443,20 +452,28 @@ def _make_iam_no_wildcard_allow(
             if effect.strip().lower() != "allow":
                 statuses.append("pass")
                 continue
+            if "NotAction" in stmt:
+                statuses.append("fail")
+                continue
             action = stmt.get("Action")
             if action is None:
                 statuses.append("unknown")
                 continue
-            actions = [action] if isinstance(action, str) else action
-            if not isinstance(actions, list) or not all(
-                isinstance(a, str) for a in actions
-            ):
+            if isinstance(action, str):
+                statuses.append("fail" if action.strip() in ("*", "*:*") else "pass")
+                continue
+            if not isinstance(action, list):
                 statuses.append("unknown")
                 continue
-            if any(a.strip() in ("*", "*:*") for a in actions):
-                statuses.append("fail")
-            else:
-                statuses.append("pass")
+            action_statuses: list[RuleStatus] = []
+            for item in action:
+                if not isinstance(item, str):
+                    action_statuses.append("unknown")
+                elif item.strip() in ("*", "*:*"):
+                    action_statuses.append("fail")
+                else:
+                    action_statuses.append("pass")
+            statuses.append(_combine_statuses(action_statuses))
         return _combine_statuses(statuses)
 
     return _eval

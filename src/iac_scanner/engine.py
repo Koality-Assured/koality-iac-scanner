@@ -9,6 +9,7 @@ from iac_scanner import EPOCH_SENTINEL
 from iac_scanner.envelope import (
     build_envelope,
     build_finding,
+    canonical_json,
     normalize_rfc3339_utc,
     validate_envelope,
 )
@@ -80,6 +81,12 @@ def evaluate_model(
                     "path": target_res.file_path,
                     "start_line": target_res.start_line,
                 }
+                snippet = canonical_json(
+                    {
+                        "address": target_res.address,
+                        "attributes": target_res.attributes,
+                    }
+                )
                 findings.append(
                     build_finding(
                         rule_id=rule.id,
@@ -89,6 +96,7 @@ def evaluate_model(
                         location=location,
                         pack_version=pack_version,
                         message=getattr(rule, "message", "") or f"{rule.id}: {status}",
+                        snippet=snippet,
                         confidence=confidence,
                         ingested_at=normalized_ingested,
                         resource_address=target_res.address,
