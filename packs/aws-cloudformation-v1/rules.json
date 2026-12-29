@@ -1,0 +1,273 @@
+[
+  {
+    "check": {
+      "kind": "attr_equals",
+      "params": {
+        "case_sensitive": true,
+        "expected": "Enabled",
+        "path": [
+          "Properties",
+          "VersioningConfiguration",
+          "Status"
+        ]
+      }
+    },
+    "cis_control": "CIS AWS v3.0 2.1.4",
+    "id": "KIAC-CFN-001",
+    "message": "S3 bucket versioning is not set to Enabled; set Properties.VersioningConfiguration.Status to Enabled.",
+    "provider": "aws",
+    "resource_types": [
+      "AWS::S3::Bucket"
+    ],
+    "severity": "medium",
+    "title": "S3 bucket versioning enabled",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "all_attrs_true",
+      "params": {
+        "attrs": [
+          "BlockPublicAcls",
+          "BlockPublicPolicy",
+          "IgnorePublicAcls",
+          "RestrictPublicBuckets"
+        ],
+        "path": [
+          "Properties",
+          "PublicAccessBlockConfiguration"
+        ]
+      }
+    },
+    "cis_control": "CIS AWS v3.0 2.1.1",
+    "id": "KIAC-CFN-002",
+    "message": "S3 bucket PublicAccessBlockConfiguration must set BlockPublicAcls, BlockPublicPolicy, IgnorePublicAcls, and RestrictPublicBuckets to true.",
+    "provider": "aws",
+    "resource_types": [
+      "AWS::S3::Bucket"
+    ],
+    "severity": "high",
+    "title": "S3 bucket public access block enabled",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "attr_in",
+      "params": {
+        "allowed": [
+          "AES256",
+          "aws:kms",
+          "aws:kms:dsse"
+        ],
+        "case_sensitive": true,
+        "path": [
+          "Properties",
+          "BucketEncryption",
+          "ServerSideEncryptionConfiguration",
+          "ServerSideEncryptionByDefault",
+          "SSEAlgorithm"
+        ]
+      }
+    },
+    "cis_control": "CIS AWS v3.0 2.1.3",
+    "id": "KIAC-CFN-003",
+    "message": "S3 bucket default server-side encryption must configure SSEAlgorithm as AES256, aws:kms, or aws:kms:dsse.",
+    "provider": "aws",
+    "resource_types": [
+      "AWS::S3::Bucket"
+    ],
+    "severity": "high",
+    "title": "S3 bucket server-side encryption configured",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "attr_not_in",
+      "params": {
+        "case_sensitive": false,
+        "forbidden": [
+          "PublicRead",
+          "PublicReadWrite",
+          "public-read",
+          "public-read-write"
+        ],
+        "path": [
+          "Properties",
+          "AccessControl"
+        ]
+      }
+    },
+    "cis_control": "CIS AWS v3.0 2.1.1",
+    "id": "KIAC-CFN-004",
+    "message": "S3 bucket AccessControl must not be PublicRead or PublicReadWrite.",
+    "provider": "aws",
+    "resource_types": [
+      "AWS::S3::Bucket"
+    ],
+    "severity": "high",
+    "title": "S3 bucket ACL not public",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "attr_equals",
+      "params": {
+        "expected": true,
+        "path": [
+          "Properties",
+          "Encrypted"
+        ]
+      }
+    },
+    "cis_control": "CIS AWS v3.0 2.2.1",
+    "id": "KIAC-CFN-005",
+    "message": "EBS volume encryption at rest is not enabled; set Properties.Encrypted to true.",
+    "provider": "aws",
+    "resource_types": [
+      "AWS::EC2::Volume"
+    ],
+    "severity": "high",
+    "title": "EBS volume encryption enabled",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "cfn_sg_no_open_ingress_port",
+      "params": {
+        "port": 22
+      }
+    },
+    "cis_control": "CIS AWS v3.0 5.1",
+    "id": "KIAC-CFN-006",
+    "message": "Security group ingress must not allow unrestricted SSH (TCP/22) from 0.0.0.0/0 or ::/0.",
+    "provider": "aws",
+    "resource_types": [
+      "AWS::EC2::SecurityGroup",
+      "AWS::EC2::SecurityGroupIngress"
+    ],
+    "severity": "high",
+    "title": "Security group ingress restricts SSH (22)",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "cfn_sg_no_open_ingress_port",
+      "params": {
+        "port": 3389
+      }
+    },
+    "cis_control": "CIS AWS v3.0 5.2",
+    "id": "KIAC-CFN-007",
+    "message": "Security group ingress must not allow unrestricted RDP (TCP/3389) from 0.0.0.0/0 or ::/0.",
+    "provider": "aws",
+    "resource_types": [
+      "AWS::EC2::SecurityGroup",
+      "AWS::EC2::SecurityGroupIngress"
+    ],
+    "severity": "high",
+    "title": "Security group ingress restricts RDP (3389)",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "attr_equals",
+      "params": {
+        "expected": true,
+        "path": [
+          "Properties",
+          "EnableLogFileValidation"
+        ]
+      }
+    },
+    "cis_control": "CIS AWS v3.0 3.1",
+    "id": "KIAC-CFN-008",
+    "message": "CloudTrail log file validation is not enabled; set Properties.EnableLogFileValidation to true.",
+    "provider": "aws",
+    "resource_types": [
+      "AWS::CloudTrail::Trail"
+    ],
+    "severity": "medium",
+    "title": "CloudTrail log file validation enabled",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "attr_equals",
+      "params": {
+        "expected": true,
+        "path": [
+          "Properties",
+          "IsMultiRegionTrail"
+        ]
+      }
+    },
+    "cis_control": "CIS AWS v3.0 3.1",
+    "id": "KIAC-CFN-009",
+    "message": "CloudTrail trail is not configured as multi-region; set Properties.IsMultiRegionTrail to true.",
+    "provider": "aws",
+    "resource_types": [
+      "AWS::CloudTrail::Trail"
+    ],
+    "severity": "high",
+    "title": "CloudTrail multi-region trail enabled",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "cfn_iam_no_wildcard_allow",
+      "params": {}
+    },
+    "cis_control": "CIS AWS v3.0 1.16",
+    "id": "KIAC-CFN-010",
+    "message": "IAM policy must not grant Allow with wildcard Action ('*' or '*:*') or Allow with NotAction.",
+    "provider": "aws",
+    "resource_types": [
+      "AWS::IAM::Policy",
+      "AWS::IAM::ManagedPolicy",
+      "AWS::IAM::Role",
+      "AWS::IAM::User",
+      "AWS::IAM::Group"
+    ],
+    "severity": "critical",
+    "title": "IAM policy disallows wildcard Allow action",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "attr_equals",
+      "params": {
+        "expected": true,
+        "path": [
+          "Properties",
+          "StorageEncrypted"
+        ]
+      }
+    },
+    "cis_control": "N/A",
+    "id": "KIAC-CFN-011",
+    "message": "RDS DB instance storage encryption at rest is not enabled; set Properties.StorageEncrypted to true.",
+    "provider": "aws",
+    "resource_types": [
+      "AWS::RDS::DBInstance"
+    ],
+    "severity": "high",
+    "title": "RDS DB instance encryption at rest enabled",
+    "version": "1.0.0"
+  },
+  {
+    "check": {
+      "kind": "cfn_s3_policy_denies_insecure_transport",
+      "params": {}
+    },
+    "cis_control": "CIS AWS v3.0 2.1.2",
+    "id": "KIAC-CFN-012",
+    "message": "S3 bucket policy must explicitly deny non-TLS requests (aws:SecureTransport = false).",
+    "provider": "aws",
+    "resource_types": [
+      "AWS::S3::BucketPolicy"
+    ],
+    "severity": "medium",
+    "title": "S3 bucket policy denies insecure HTTP transport",
+    "version": "1.0.0"
+  }
+]

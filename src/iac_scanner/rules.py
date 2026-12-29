@@ -29,6 +29,29 @@ _EXPRESSION_RE = re.compile(r"(?<!\$)(?:\$\$)*\$\{")
 _INT_RE = re.compile(r"\A-?[0-9]+\Z")
 _S3_BUCKET_ARN_RE = re.compile(r"\Aarn:aws(?:-[a-z0-9-]+)?:s3:::[^/*]+\Z")
 _S3_ALL_BUCKETS_RE = re.compile(r"\A(?:\*|arn:aws(?:-[a-z0-9-]+)?:s3:::\*)\Z")
+_IMAGE_DIGEST_RE = re.compile(r"\A[A-Za-z0-9._:/-]+@sha256:[0-9a-fA-F]{64}\Z")
+_CFN_INTRINSIC_KEYS = frozenset(
+    {
+        "Ref",
+        "Condition",
+        "Fn::Base64",
+        "Fn::Cidr",
+        "Fn::FindInMap",
+        "Fn::GetAtt",
+        "Fn::GetAZs",
+        "Fn::ImportValue",
+        "Fn::Join",
+        "Fn::Select",
+        "Fn::Split",
+        "Fn::Sub",
+        "Fn::Transform",
+        "Fn::And",
+        "Fn::Equals",
+        "Fn::If",
+        "Fn::Not",
+        "Fn::Or",
+    }
+)
 _MISSING = object()
 
 
@@ -36,9 +59,19 @@ class RuleSchemaError(ValueError):
     """Raised when a declarative rule definition in rules.json is invalid."""
 
 
+def _is_cfn_intrinsic(value: Any) -> bool:
+    """Return True if ``value`` is a CloudFormation intrinsic function dict."""
+    if not isinstance(value, dict) or len(value) != 1:
+        return False
+    (key,) = value.keys()
+    return isinstance(key, str) and key in _CFN_INTRINSIC_KEYS
+
+
 def _is_hcl_expression(value: Any) -> bool:
-    """Return True if ``value`` contains an unresolved HCL interpolation/reference."""
-    return isinstance(value, str) and bool(_EXPRESSION_RE.search(value))
+    """Return True if ``value`` is an unresolved HCL interpolation or CFN intrinsic."""
+    if isinstance(value, str):
+        return bool(_EXPRESSION_RE.search(value))
+    return _is_cfn_intrinsic(value)
 
 
 def _combine_statuses(statuses: list[RuleStatus]) -> RuleStatus:
@@ -189,26 +222,50 @@ def _make_all_attrs_true(params: dict[str, Any]) -> Callable[[Resource], RuleSta
         or not all(isinstance(a, str) and a for a in attrs_raw)
     ):
         raise RuleSchemaError("all_attrs_true requires non-empty string list 'attrs'")
+    path_raw = params.get("path", [])
+    if not isinstance(path_raw, list) or not all(
+        isinstance(p, str) and p for p in path_raw
+    ):
+        raise RuleSchemaError(
+            "all_attrs_true optional 'path' must be a list of strings"
+        )
     attrs = tuple(attrs_raw)
+    base_path = tuple(path_raw)
 
     def _eval(resource: Resource) -> RuleStatus:
-        statuses: list[RuleStatus] = []
-        for attr in attrs:
-            if attr not in resource.attributes:
-                statuses.append("unknown")
+        targets = (
+            _walk_values(resource.attributes, base_path)
+            if base_path
+            else [resource.attributes]
+        )
+        overall: list[RuleStatus] = []
+        for target in targets:
+            if (
+                target is _MISSING
+                or target is None
+                or _is_hcl_expression(target)
+                or not isinstance(target, dict)
+            ):
+                overall.append("unknown")
                 continue
-            raw_val = resource.attributes[attr]
-            if raw_val is None or _is_hcl_expression(raw_val):
-                statuses.append("unknown")
-                continue
-            coerced = _coerce_bool(raw_val)
-            if coerced is None:
-                statuses.append("unknown")
-            elif coerced:
-                statuses.append("pass")
-            else:
-                statuses.append("fail")
-        return _combine_statuses(statuses)
+            statuses: list[RuleStatus] = []
+            for attr in attrs:
+                if attr not in target:
+                    statuses.append("unknown")
+                    continue
+                raw_val = target[attr]
+                if raw_val is None or _is_hcl_expression(raw_val):
+                    statuses.append("unknown")
+                    continue
+                coerced = _coerce_bool(raw_val)
+                if coerced is None:
+                    statuses.append("unknown")
+                elif coerced:
+                    statuses.append("pass")
+                else:
+                    statuses.append("fail")
+            overall.append(_combine_statuses(statuses))
+        return _combine_statuses(overall)
 
     return _eval
 
@@ -779,6 +836,48 @@ def _make_nacl_no_open_ingress_port(
     return _eval
 
 
+def _eval_iam_allow_statements(statements: list[Any]) -> RuleStatus:
+    """Shared IAM wildcard-Action / NotAction evaluator for Terraform and CloudFormation."""
+    if not statements:
+        return "pass"
+
+    statuses: list[RuleStatus] = []
+    for stmt in statements:
+        if not isinstance(stmt, dict):
+            statuses.append("unknown")
+            continue
+        effect = stmt.get("Effect")
+        if not isinstance(effect, str):
+            statuses.append("unknown")
+            continue
+        if effect.strip().lower() != "allow":
+            statuses.append("pass")
+            continue
+        if "NotAction" in stmt:
+            statuses.append("fail")
+            continue
+        action = stmt.get("Action")
+        if action is None or _is_hcl_expression(action):
+            statuses.append("unknown")
+            continue
+        if isinstance(action, str):
+            statuses.append("fail" if action.strip() in ("*", "*:*") else "pass")
+            continue
+        if not isinstance(action, list):
+            statuses.append("unknown")
+            continue
+        action_statuses: list[RuleStatus] = []
+        for item in action:
+            if not isinstance(item, str) or _is_hcl_expression(item):
+                action_statuses.append("unknown")
+            elif item.strip() in ("*", "*:*"):
+                action_statuses.append("fail")
+            else:
+                action_statuses.append("pass")
+        statuses.append(_combine_statuses(action_statuses))
+    return _combine_statuses(statuses)
+
+
 def _make_iam_no_wildcard_allow(
     params: dict[str, Any],
 ) -> Callable[[Resource], RuleStatus]:
@@ -792,44 +891,7 @@ def _make_iam_no_wildcard_allow(
         statements = _parse_iam_statements(resource, policy_attr)
         if statements is None:
             return "unknown"
-        if not statements:
-            return "pass"
-
-        statuses: list[RuleStatus] = []
-        for stmt in statements:
-            if not isinstance(stmt, dict):
-                statuses.append("unknown")
-                continue
-            effect = stmt.get("Effect")
-            if not isinstance(effect, str):
-                statuses.append("unknown")
-                continue
-            if effect.strip().lower() != "allow":
-                statuses.append("pass")
-                continue
-            if "NotAction" in stmt:
-                statuses.append("fail")
-                continue
-            action = stmt.get("Action")
-            if action is None:
-                statuses.append("unknown")
-                continue
-            if isinstance(action, str):
-                statuses.append("fail" if action.strip() in ("*", "*:*") else "pass")
-                continue
-            if not isinstance(action, list):
-                statuses.append("unknown")
-                continue
-            action_statuses: list[RuleStatus] = []
-            for item in action:
-                if not isinstance(item, str):
-                    action_statuses.append("unknown")
-                elif item.strip() in ("*", "*:*"):
-                    action_statuses.append("fail")
-                else:
-                    action_statuses.append("pass")
-            statuses.append(_combine_statuses(action_statuses))
-        return _combine_statuses(statuses)
+        return _eval_iam_allow_statements(statements)
 
     return _eval
 
@@ -1028,6 +1090,55 @@ def _condition_only_denies_secure_transport(condition: Any) -> bool:
     return _coerce_bool(value) is False
 
 
+def _contains_dynamic_expression(value: Any) -> bool:
+    """Return True if ``value`` or any nested item inside a list/dict is a dynamic expression."""
+    stack: list[Any] = [value]
+    while stack:
+        current = stack.pop()
+        if _is_hcl_expression(current):
+            return True
+        if isinstance(current, list):
+            stack.extend(current)
+        elif isinstance(current, dict):
+            stack.extend(current.values())
+    return False
+
+
+def _eval_s3_tls_deny_statements(statements: list[Any]) -> RuleStatus:
+    """Shared S3 insecure-transport deny evaluator for Terraform and CloudFormation."""
+    saw_unknown = False
+    for stmt in statements:
+        if not isinstance(stmt, dict):
+            saw_unknown = True
+            continue
+        effect = stmt.get("Effect")
+        if not isinstance(effect, str):
+            saw_unknown = True
+            continue
+        if effect.strip().lower() != "deny":
+            continue
+        if any(k in stmt for k in ("NotAction", "NotResource", "NotPrincipal")):
+            continue
+        if (
+            _contains_dynamic_expression(stmt.get("Principal"))
+            or _contains_dynamic_expression(stmt.get("Action"))
+            or _contains_dynamic_expression(stmt.get("Resource"))
+            or _contains_dynamic_expression(stmt.get("Condition"))
+        ):
+            saw_unknown = True
+            continue
+        if not _principal_is_aws_wildcard(stmt.get("Principal")):
+            continue
+        if not _action_covers_s3_all(stmt.get("Action")):
+            continue
+        if not _resource_covers_bucket_and_objects(stmt.get("Resource")):
+            continue
+        if _condition_only_denies_secure_transport(stmt.get("Condition")):
+            return "pass"
+
+    return "unknown" if saw_unknown else "fail"
+
+
 def _make_s3_policy_denies_insecure_transport(
     params: dict[str, Any],
 ) -> Callable[[Resource], RuleStatus]:
@@ -1041,30 +1152,573 @@ def _make_s3_policy_denies_insecure_transport(
         statements = _parse_iam_statements(resource, policy_attr)
         if statements is None:
             return "unknown"
+        return _eval_s3_tls_deny_statements(statements)
 
-        saw_unknown = False
-        for stmt in statements:
-            if not isinstance(stmt, dict):
-                saw_unknown = True
-                continue
-            effect = stmt.get("Effect")
-            if not isinstance(effect, str):
-                saw_unknown = True
-                continue
-            if effect.strip().lower() != "deny":
-                continue
-            if any(k in stmt for k in ("NotAction", "NotResource", "NotPrincipal")):
-                continue
-            if not _principal_is_aws_wildcard(stmt.get("Principal")):
-                continue
-            if not _action_covers_s3_all(stmt.get("Action")):
-                continue
-            if not _resource_covers_bucket_and_objects(stmt.get("Resource")):
-                continue
-            if _condition_only_denies_secure_transport(stmt.get("Condition")):
+    return _eval
+
+
+def _extract_cfn_policy_statements(raw_doc: Any) -> list[Any] | None:
+    """Extract Statement list from a CFN PolicyDocument dict or JSON string."""
+    if raw_doc is None or _is_hcl_expression(raw_doc):
+        return None
+    if isinstance(raw_doc, str):
+        try:
+            doc = strict_json_loads(raw_doc)
+        except (json.JSONDecodeError, ValueError):
+            return None
+    elif isinstance(raw_doc, dict):
+        doc = raw_doc
+    else:
+        return None
+    if not isinstance(doc, dict) or "Statement" not in doc:
+        return None
+    raw_statements = doc["Statement"]
+    if _is_hcl_expression(raw_statements):
+        return None
+    if isinstance(raw_statements, dict):
+        return [raw_statements]
+    if isinstance(raw_statements, list):
+        return raw_statements
+    return None
+
+
+def _eval_cfn_sg_ingress_rule(rule: Any, target_port: int) -> RuleStatus:
+    """Evaluate a single CloudFormation EC2 SecurityGroup ingress rule against ``target_port``."""
+    if not isinstance(rule, dict) or _is_hcl_expression(rule):
+        return "unknown"
+
+    raw_protocol = rule.get("IpProtocol")
+    if (
+        raw_protocol is None
+        or isinstance(raw_protocol, bool)
+        or not isinstance(raw_protocol, (str, int))
+        or _is_hcl_expression(raw_protocol)
+    ):
+        return "unknown"
+    protocol = str(raw_protocol).strip().lower()
+
+    is_all_protocols = protocol in ("-1", "all")
+    is_tcp = protocol in ("tcp", "6")
+    if not is_all_protocols and not is_tcp:
+        return "pass"
+
+    if is_tcp:
+        from_port = _coerce_int(rule.get("FromPort"))
+        to_port = _coerce_int(rule.get("ToPort"))
+        if from_port is None or to_port is None or from_port > to_port:
+            return "unknown"
+        if not (from_port <= target_port <= to_port):
+            return "pass"
+
+    has_cidr = False
+    has_open = False
+    has_unknown = False
+    for cidr_key in ("CidrIp", "CidrIpv6"):
+        if cidr_key in rule and rule[cidr_key] is not None:
+            has_cidr = True
+            val = rule[cidr_key]
+            if not isinstance(val, str) or _is_hcl_expression(val):
+                has_unknown = True
+            elif _is_wildcard_cidr(val):
+                has_open = True
+
+    if has_open:
+        return "fail"
+    if has_unknown:
+        return "unknown"
+    if has_cidr:
+        return "pass"
+
+    for peer_key in (
+        "SourceSecurityGroupId",
+        "SourceSecurityGroupName",
+        "SourcePrefixListId",
+    ):
+        if peer_key in rule and rule[peer_key] is not None:
+            peer_val = rule[peer_key]
+            if _is_hcl_expression(peer_val):
+                return "unknown"
+            if isinstance(peer_val, str) and peer_val.strip():
                 return "pass"
+    return "unknown"
 
-        return "unknown" if saw_unknown else "fail"
+
+def _make_cfn_sg_no_open_ingress_port(
+    params: dict[str, Any],
+) -> Callable[[Resource], RuleStatus]:
+    port = params.get("port")
+    if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+        raise RuleSchemaError(
+            "cfn_sg_no_open_ingress_port requires integer 'port' in 1..65535"
+        )
+
+    def _eval(resource: Resource) -> RuleStatus:
+        props = resource.attributes.get("Properties")
+        if props is None or _is_hcl_expression(props) or not isinstance(props, dict):
+            return "unknown"
+        if resource.resource_type == "AWS::EC2::SecurityGroupIngress":
+            return _eval_cfn_sg_ingress_rule(props, port)
+        ingress = props.get("SecurityGroupIngress")
+        if ingress is None or _is_hcl_expression(ingress):
+            return "unknown"
+        if isinstance(ingress, dict):
+            return _eval_cfn_sg_ingress_rule(ingress, port)
+        if not isinstance(ingress, list):
+            return "unknown"
+        if not ingress:
+            return "pass"
+        return _combine_statuses(
+            [_eval_cfn_sg_ingress_rule(item, port) for item in ingress]
+        )
+
+    return _eval
+
+
+def _make_cfn_iam_no_wildcard_allow(
+    params: dict[str, Any],
+) -> Callable[[Resource], RuleStatus]:
+    if params:
+        raise RuleSchemaError("cfn_iam_no_wildcard_allow takes no parameters")
+
+    def _eval(resource: Resource) -> RuleStatus:
+        props = resource.attributes.get("Properties")
+        if props is None or _is_hcl_expression(props) or not isinstance(props, dict):
+            return "unknown"
+        if "PolicyDocument" in props:
+            statements = _extract_cfn_policy_statements(props.get("PolicyDocument"))
+            if statements is None:
+                return "unknown"
+            return _eval_iam_allow_statements(statements)
+        policies = props.get("Policies")
+        if policies is None or _is_hcl_expression(policies):
+            return "unknown"
+        if not isinstance(policies, list):
+            return "unknown"
+        if not policies:
+            return "pass"
+        statuses: list[RuleStatus] = []
+        for entry in policies:
+            if not isinstance(entry, dict) or _is_hcl_expression(entry):
+                statuses.append("unknown")
+                continue
+            statements = _extract_cfn_policy_statements(entry.get("PolicyDocument"))
+            if statements is None:
+                statuses.append("unknown")
+            else:
+                statuses.append(_eval_iam_allow_statements(statements))
+        return _combine_statuses(statuses)
+
+    return _eval
+
+
+def _make_cfn_s3_policy_denies_insecure_transport(
+    params: dict[str, Any],
+) -> Callable[[Resource], RuleStatus]:
+    if params:
+        raise RuleSchemaError(
+            "cfn_s3_policy_denies_insecure_transport takes no parameters"
+        )
+
+    def _eval(resource: Resource) -> RuleStatus:
+        props = resource.attributes.get("Properties")
+        if props is None or _is_hcl_expression(props) or not isinstance(props, dict):
+            return "unknown"
+        statements = _extract_cfn_policy_statements(props.get("PolicyDocument"))
+        if statements is None:
+            return "unknown"
+        return _eval_s3_tls_deny_statements(statements)
+
+    return _eval
+
+
+def _k8s_pod_spec(resource: Resource) -> dict[str, Any] | None:
+    """Extract PodSpec dict across K8s workload kinds."""
+    spec = resource.attributes.get("spec")
+    if not isinstance(spec, dict):
+        return None
+    if resource.resource_type == "Pod":
+        return spec
+    if resource.resource_type == "CronJob":
+        job_tmpl = spec.get("jobTemplate")
+        if not isinstance(job_tmpl, dict):
+            return None
+        job_spec = job_tmpl.get("spec")
+        if not isinstance(job_spec, dict):
+            return None
+        tmpl = job_spec.get("template")
+        if not isinstance(tmpl, dict):
+            return None
+        pod_spec = tmpl.get("spec")
+        return pod_spec if isinstance(pod_spec, dict) else None
+    tmpl = spec.get("template")
+    if not isinstance(tmpl, dict):
+        return None
+    pod_spec = tmpl.get("spec")
+    return pod_spec if isinstance(pod_spec, dict) else None
+
+
+def _k8s_containers(pod_spec: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """Collect containers, initContainers, and ephemeralContainers from a PodSpec."""
+    collected: list[dict[str, Any]] = []
+    for key in ("containers", "initContainers", "ephemeralContainers"):
+        raw = pod_spec.get(key)
+        if raw is None:
+            if key == "containers":
+                return None
+            continue
+        if not isinstance(raw, list):
+            return None
+        for item in raw:
+            if not isinstance(item, dict):
+                return None
+            collected.append(item)
+    return collected if collected else None
+
+
+def _eval_expected_scalar(
+    leaf: Any, expected: bool | str | int, case_sensitive: bool
+) -> RuleStatus:
+    if leaf is _MISSING or leaf is None or _is_hcl_expression(leaf):
+        return "unknown"
+    if isinstance(expected, bool):
+        coerced = _coerce_bool(leaf)
+        if coerced is None:
+            return "unknown"
+        return "pass" if coerced is expected else "fail"
+    if isinstance(expected, int):
+        coerced_int = _coerce_int(leaf)
+        if coerced_int is None:
+            return "unknown"
+        return "pass" if coerced_int == expected else "fail"
+    if not isinstance(leaf, str):
+        return "unknown"
+    left = leaf if case_sensitive else leaf.lower()
+    right = expected if case_sensitive else expected.lower()
+    return "pass" if left == right else "fail"
+
+
+def _make_k8s_container_attr_equals(
+    params: dict[str, Any],
+) -> Callable[[Resource], RuleStatus]:
+    path_raw = params.get("path")
+    if (
+        not isinstance(path_raw, list)
+        or not path_raw
+        or not all(isinstance(p, str) and p for p in path_raw)
+    ):
+        raise RuleSchemaError(
+            "k8s_container_attr_equals requires non-empty string list 'path'"
+        )
+    if "expected" not in params or not isinstance(params["expected"], (bool, str, int)):
+        raise RuleSchemaError(
+            "k8s_container_attr_equals requires bool, str, or int 'expected'"
+        )
+    expected = params["expected"]
+    case_sensitive = params.get("case_sensitive", True)
+    if not isinstance(case_sensitive, bool):
+        raise RuleSchemaError("k8s_container_attr_equals 'case_sensitive' must be bool")
+    fallback_raw = params.get("pod_fallback_path")
+    fallback_path: tuple[str, ...] | None = None
+    if fallback_raw is not None:
+        if (
+            not isinstance(fallback_raw, list)
+            or not fallback_raw
+            or not all(isinstance(p, str) and p for p in fallback_raw)
+        ):
+            raise RuleSchemaError(
+                "k8s_container_attr_equals optional 'pod_fallback_path' must be a non-empty string list"
+            )
+        fallback_path = tuple(fallback_raw)
+    path = tuple(path_raw)
+
+    def _eval(resource: Resource) -> RuleStatus:
+        pod_spec = _k8s_pod_spec(resource)
+        if pod_spec is None:
+            return "unknown"
+        containers = _k8s_containers(pod_spec)
+        if containers is None:
+            return "unknown"
+        pod_fallback_val: Any = _MISSING
+        if fallback_path is not None:
+            fb_leaves = _walk_values(pod_spec, fallback_path)
+            if len(fb_leaves) == 1:
+                pod_fallback_val = fb_leaves[0]
+        statuses: list[RuleStatus] = []
+        for container in containers:
+            leaves = _walk_values(container, path)
+            if leaves == [_MISSING] and pod_fallback_val is not _MISSING:
+                statuses.append(
+                    _eval_expected_scalar(pod_fallback_val, expected, case_sensitive)
+                )
+            else:
+                statuses.append(
+                    _combine_statuses(
+                        [
+                            _eval_expected_scalar(leaf, expected, case_sensitive)
+                            for leaf in leaves
+                        ]
+                    )
+                )
+        return _combine_statuses(statuses)
+
+    return _eval
+
+
+def _make_k8s_pod_attr_equals(
+    params: dict[str, Any],
+) -> Callable[[Resource], RuleStatus]:
+    path_raw = params.get("path")
+    if (
+        not isinstance(path_raw, list)
+        or not path_raw
+        or not all(isinstance(p, str) and p for p in path_raw)
+    ):
+        raise RuleSchemaError(
+            "k8s_pod_attr_equals requires non-empty string list 'path'"
+        )
+    if "expected" not in params or not isinstance(params["expected"], (bool, str, int)):
+        raise RuleSchemaError(
+            "k8s_pod_attr_equals requires bool, str, or int 'expected'"
+        )
+    expected = params["expected"]
+    case_sensitive = params.get("case_sensitive", True)
+    if not isinstance(case_sensitive, bool):
+        raise RuleSchemaError("k8s_pod_attr_equals 'case_sensitive' must be bool")
+    path = tuple(path_raw)
+
+    def _eval(resource: Resource) -> RuleStatus:
+        pod_spec = _k8s_pod_spec(resource)
+        if pod_spec is None:
+            return "unknown"
+        leaves = _walk_values(pod_spec, path)
+        return _combine_statuses(
+            [_eval_expected_scalar(leaf, expected, case_sensitive) for leaf in leaves]
+        )
+
+    return _eval
+
+
+def _make_k8s_container_resources_limits(
+    params: dict[str, Any],
+) -> Callable[[Resource], RuleStatus]:
+    if params:
+        raise RuleSchemaError("k8s_container_resources_limits takes no parameters")
+
+    def _limit_present(val: Any) -> bool:
+        if isinstance(val, str):
+            return bool(val.strip())
+        if isinstance(val, bool):
+            return False
+        if isinstance(val, (int, float)):
+            return val > 0
+        return False
+
+    def _eval(resource: Resource) -> RuleStatus:
+        pod_spec = _k8s_pod_spec(resource)
+        if pod_spec is None:
+            return "unknown"
+        containers = _k8s_containers(pod_spec)
+        if containers is None:
+            return "unknown"
+        statuses: list[RuleStatus] = []
+        for container in containers:
+            if "resources" not in container or container["resources"] is None:
+                statuses.append("unknown")
+                continue
+            resources = container["resources"]
+            if not isinstance(resources, dict):
+                statuses.append("unknown")
+                continue
+            if "limits" not in resources or resources["limits"] is None:
+                statuses.append("fail")
+                continue
+            limits = resources["limits"]
+            if not isinstance(limits, dict):
+                statuses.append("unknown")
+                continue
+            if _limit_present(limits.get("cpu")) and _limit_present(
+                limits.get("memory")
+            ):
+                statuses.append("pass")
+            else:
+                statuses.append("fail")
+        return _combine_statuses(statuses)
+
+    return _eval
+
+
+def _make_k8s_container_image_pinned(
+    params: dict[str, Any],
+) -> Callable[[Resource], RuleStatus]:
+    if params:
+        raise RuleSchemaError("k8s_container_image_pinned takes no parameters")
+
+    def _eval_image(raw_image: Any) -> RuleStatus:
+        if not isinstance(raw_image, str):
+            return "unknown"
+        image = raw_image.strip()
+        if not image:
+            return "unknown"
+        if "@sha256:" in image:
+            return "pass" if _IMAGE_DIGEST_RE.fullmatch(image) else "fail"
+        last_segment = image.rsplit("/", 1)[-1]
+        if ":" not in last_segment:
+            return "fail"
+        tag = last_segment.rsplit(":", 1)[1]
+        if not tag or tag.lower() == "latest":
+            return "fail"
+        return "pass"
+
+    def _eval(resource: Resource) -> RuleStatus:
+        pod_spec = _k8s_pod_spec(resource)
+        if pod_spec is None:
+            return "unknown"
+        containers = _k8s_containers(pod_spec)
+        if containers is None:
+            return "unknown"
+        return _combine_statuses([_eval_image(c.get("image")) for c in containers])
+
+    return _eval
+
+
+def _make_k8s_container_drops_all_caps(
+    params: dict[str, Any],
+) -> Callable[[Resource], RuleStatus]:
+    if params:
+        raise RuleSchemaError("k8s_container_drops_all_caps takes no parameters")
+
+    def _eval(resource: Resource) -> RuleStatus:
+        pod_spec = _k8s_pod_spec(resource)
+        if pod_spec is None:
+            return "unknown"
+        containers = _k8s_containers(pod_spec)
+        if containers is None:
+            return "unknown"
+        statuses: list[RuleStatus] = []
+        for container in containers:
+            sec_ctx = container.get("securityContext")
+            if not isinstance(sec_ctx, dict):
+                statuses.append("unknown")
+                continue
+            caps = sec_ctx.get("capabilities")
+            if not isinstance(caps, dict):
+                statuses.append("unknown")
+                continue
+            drop = caps.get("drop")
+            if not isinstance(drop, list):
+                statuses.append("unknown")
+                continue
+            if any(
+                isinstance(item, str) and item.strip().upper() == "ALL" for item in drop
+            ):
+                statuses.append("pass")
+            else:
+                statuses.append("fail")
+        return _combine_statuses(statuses)
+
+    return _eval
+
+
+def _make_k8s_rbac_no_wildcard(
+    params: dict[str, Any],
+) -> Callable[[Resource], RuleStatus]:
+    if params:
+        raise RuleSchemaError("k8s_rbac_no_wildcard takes no parameters")
+
+    def _eval(resource: Resource) -> RuleStatus:
+        rules = resource.attributes.get("rules")
+        if rules is None:
+            return "unknown"
+        if not isinstance(rules, list):
+            return "unknown"
+        if not rules:
+            return "pass"
+        statuses: list[RuleStatus] = []
+        for rule in rules:
+            if not isinstance(rule, dict):
+                statuses.append("unknown")
+                continue
+            for field in ("verbs", "resources", "apiGroups"):
+                raw = rule.get(field)
+                if raw is None:
+                    statuses.append("unknown")
+                    continue
+                if not isinstance(raw, list):
+                    statuses.append("unknown")
+                    continue
+                if any(isinstance(v, str) and v.strip() == "*" for v in raw):
+                    statuses.append("fail")
+                elif any(not isinstance(v, str) for v in raw):
+                    statuses.append("unknown")
+                else:
+                    statuses.append("pass")
+        return _combine_statuses(statuses)
+
+    return _eval
+
+
+def _make_k8s_rbac_no_cluster_admin_binding(
+    params: dict[str, Any],
+) -> Callable[[Resource], RuleStatus]:
+    if params:
+        raise RuleSchemaError("k8s_rbac_no_cluster_admin_binding takes no parameters")
+
+    def _eval(resource: Resource) -> RuleStatus:
+        role_ref = resource.attributes.get("roleRef")
+        if not isinstance(role_ref, dict):
+            return "unknown"
+        kind = role_ref.get("kind")
+        name = role_ref.get("name")
+        if not isinstance(kind, str) or not isinstance(name, str):
+            return "unknown"
+        if not kind.strip() or not name.strip():
+            return "unknown"
+        if kind.strip() == "ClusterRole" and name.strip() == "cluster-admin":
+            return "fail"
+        return "pass"
+
+    return _eval
+
+
+def _make_k8s_network_policy_restricts_ingress(
+    params: dict[str, Any],
+) -> Callable[[Resource], RuleStatus]:
+    if params:
+        raise RuleSchemaError(
+            "k8s_network_policy_restricts_ingress takes no parameters"
+        )
+
+    def _eval(resource: Resource) -> RuleStatus:
+        spec = resource.attributes.get("spec")
+        if not isinstance(spec, dict):
+            return "unknown"
+        policy_types = spec.get("policyTypes")
+        if isinstance(policy_types, list) and all(
+            isinstance(pt, str) for pt in policy_types
+        ):
+            if "Ingress" not in [pt.strip() for pt in policy_types]:
+                return "pass"
+        if "ingress" not in spec:
+            return "unknown"
+        ingress = spec.get("ingress")
+        if not isinstance(ingress, list):
+            return "unknown"
+        if not ingress:
+            return "pass"
+        statuses: list[RuleStatus] = []
+        for rule in ingress:
+            if not isinstance(rule, dict):
+                statuses.append("unknown")
+                continue
+            if "from" not in rule or rule["from"] is None:
+                statuses.append("fail")
+                continue
+            if not isinstance(rule["from"], list):
+                statuses.append("unknown")
+                continue
+            # Explicit empty `from: []` permits no peers; non-empty restricts peers.
+            statuses.append("pass")
+        return _combine_statuses(statuses)
 
     return _eval
 
@@ -1080,9 +1734,20 @@ _CHECK_BUILDERS: dict[
     "attr_non_empty": _make_attr_non_empty,
     "attr_not_in": _make_attr_not_in,
     "blocks_empty": _make_blocks_empty,
+    "cfn_iam_no_wildcard_allow": _make_cfn_iam_no_wildcard_allow,
+    "cfn_s3_policy_denies_insecure_transport": _make_cfn_s3_policy_denies_insecure_transport,
+    "cfn_sg_no_open_ingress_port": _make_cfn_sg_no_open_ingress_port,
     "iam_no_wildcard_allow": _make_iam_no_wildcard_allow,
     "iam_no_wildcard_principal": _make_iam_no_wildcard_principal,
     "iam_no_wildcard_resource": _make_iam_no_wildcard_resource,
+    "k8s_container_attr_equals": _make_k8s_container_attr_equals,
+    "k8s_container_drops_all_caps": _make_k8s_container_drops_all_caps,
+    "k8s_container_image_pinned": _make_k8s_container_image_pinned,
+    "k8s_container_resources_limits": _make_k8s_container_resources_limits,
+    "k8s_network_policy_restricts_ingress": _make_k8s_network_policy_restricts_ingress,
+    "k8s_pod_attr_equals": _make_k8s_pod_attr_equals,
+    "k8s_rbac_no_cluster_admin_binding": _make_k8s_rbac_no_cluster_admin_binding,
+    "k8s_rbac_no_wildcard": _make_k8s_rbac_no_wildcard,
     "nacl_no_open_ingress_port": _make_nacl_no_open_ingress_port,
     "s3_policy_denies_insecure_transport": _make_s3_policy_denies_insecure_transport,
     "sg_no_open_all_ingress": _make_sg_no_open_all_ingress,

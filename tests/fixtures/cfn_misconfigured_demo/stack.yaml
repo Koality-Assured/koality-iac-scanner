@@ -1,0 +1,57 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Synthetic CloudFormation template mixing fail, pass, and unknown intrinsic cases
+Parameters:
+  EnvName:
+    Type: String
+    Default: dev
+  BucketVersioningStatus:
+    Type: String
+    Default: Enabled
+Resources:
+  PublicBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${EnvName}-synthetic-public-bucket"
+      AccessControl: PublicRead
+      VersioningConfiguration:
+        Status: !Ref BucketVersioningStatus
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: false
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+  OpenSshGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Synthetic open SSH/RDP SG
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 3389
+          ToPort: 3389
+          CidrIpv6: "::/0"
+  WildcardPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: synthetic-admin
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: "*"
+            Resource: "*"
+  UnencryptedVolume:
+    Type: AWS::EC2::Volume
+    Properties:
+      AvailabilityZone: us-east-1a
+      Size: 20
+      Encrypted: false
+  DynamicTrail:
+    Type: AWS::CloudTrail::Trail
+    Properties:
+      TrailName: !Sub "${EnvName}-trail"
+      IsMultiRegionTrail: !If [IsProd, true, false]
+      EnableLogFileValidation: false

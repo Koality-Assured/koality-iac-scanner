@@ -1,0 +1,23 @@
+{
+  "checksums": {
+    "CATALOG.md": "6983bebfac65152890a22589c65fc733e56581f1db16e024dd84bd6bcc017bcb",
+    "rules.json": "791b72773f9c013b50ea5b66042f9b83f67e6b7dbe2ef1cdaaa1d9247aaee291"
+  },
+  "name": "aws-cloudformation-v1",
+  "rules": [
+    "KIAC-CFN-001",
+    "KIAC-CFN-002",
+    "KIAC-CFN-003",
+    "KIAC-CFN-004",
+    "KIAC-CFN-005",
+    "KIAC-CFN-006",
+    "KIAC-CFN-007",
+    "KIAC-CFN-008",
+    "KIAC-CFN-009",
+    "KIAC-CFN-010",
+    "KIAC-CFN-011",
+    "KIAC-CFN-012"
+  ],
+  "schema_version": "0",
+  "version": "1.0.0"
+}

@@ -1,0 +1,392 @@
+{
+  "engine": {
+    "name": "koality-iac-scanner",
+    "version": "0.1.0"
+  },
+  "envelope_version": "0",
+  "ext_iac_pack_version": "1.0.0",
+  "findings": [
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "0b3dbfc1c42dfcbf31a213690de6ce62ee1fae55b1194786a49ff1c6c3919303",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "Pod.dev.debug-pod",
+      "ext_iac_status": "fail",
+      "finding_id": "06ac8b7123b40f687b15f3ed52fec5038a2656723a7e1ad474214a27270eb934",
+      "location": {
+        "end_line": 22,
+        "path": "insecure.yaml",
+        "start_line": 1
+      },
+      "message": "Container securityContext.capabilities.drop must include ALL.",
+      "rule_id": "KIAC-K8S-010",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "medium",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "0b3dbfc1c42dfcbf31a213690de6ce62ee1fae55b1194786a49ff1c6c3919303",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "Pod.dev.debug-pod",
+      "ext_iac_status": "fail",
+      "finding_id": "20cd929b10dc0971f48bf7a686f4f0290ac5147b8982bfc5ecbe94904cba0136",
+      "location": {
+        "end_line": 22,
+        "path": "insecure.yaml",
+        "start_line": 1
+      },
+      "message": "Pod spec must set hostNetwork to false.",
+      "rule_id": "KIAC-K8S-005",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "high",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "0b3dbfc1c42dfcbf31a213690de6ce62ee1fae55b1194786a49ff1c6c3919303",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "Pod.dev.debug-pod",
+      "ext_iac_status": "fail",
+      "finding_id": "24143cdf95bd471f53030e5ec04f950e47480fe51e1e05f1768151bf21689d89",
+      "location": {
+        "end_line": 22,
+        "path": "insecure.yaml",
+        "start_line": 1
+      },
+      "message": "Container must set securityContext.allowPrivilegeEscalation to false.",
+      "rule_id": "KIAC-K8S-002",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "high",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "c06ef8ccc88abb7dcfae5fd68357dba77a9437d2a5bf6bb8640210cbeb12e438",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "NetworkPolicy.dev.allow-all",
+      "ext_iac_status": "fail",
+      "finding_id": "62bff733dcd4f70389f32bd8feb578abb6769e84f40c6d8e39414029bbb22e0a",
+      "location": {
+        "end_line": 56,
+        "path": "insecure.yaml",
+        "start_line": 46
+      },
+      "message": "NetworkPolicy ingress rules must specify 'from' peer selectors rather than allowing all sources.",
+      "rule_id": "KIAC-K8S-013",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "high",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "low",
+      "envelope_version": "0",
+      "evidence_hash": "0b3dbfc1c42dfcbf31a213690de6ce62ee1fae55b1194786a49ff1c6c3919303",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "Pod.dev.debug-pod",
+      "ext_iac_status": "unknown",
+      "finding_id": "6edea5f2a9b66fcf981ab1ebc264ea730928845664ff19f2fe1f7810f5b9f8d2",
+      "location": {
+        "end_line": 22,
+        "path": "insecure.yaml",
+        "start_line": 1
+      },
+      "message": "Pod spec should explicitly set automountServiceAccountToken to false unless API access is required.",
+      "rule_id": "KIAC-K8S-014",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "medium",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "0b3dbfc1c42dfcbf31a213690de6ce62ee1fae55b1194786a49ff1c6c3919303",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "Pod.dev.debug-pod",
+      "ext_iac_status": "fail",
+      "finding_id": "79787ceee3202a799c0469eb9479e6ef29af3a4ca029b5ed07875cf3179f041b",
+      "location": {
+        "end_line": 22,
+        "path": "insecure.yaml",
+        "start_line": 1
+      },
+      "message": "Container must define both CPU and memory resource limits.",
+      "rule_id": "KIAC-K8S-008",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "medium",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "0b3dbfc1c42dfcbf31a213690de6ce62ee1fae55b1194786a49ff1c6c3919303",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "Pod.dev.debug-pod",
+      "ext_iac_status": "fail",
+      "finding_id": "8c6c1a2b893ca311fe28e71afae5306200e3a19131473684d32f0c467f0f8fe7",
+      "location": {
+        "end_line": 22,
+        "path": "insecure.yaml",
+        "start_line": 1
+      },
+      "message": "Container must set securityContext.readOnlyRootFilesystem to true.",
+      "rule_id": "KIAC-K8S-004",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "medium",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "1eac9f4034eebebf7767c6c00e5c8681260f0899ef06fb39daa0af0a4c5e5ec3",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "ClusterRoleBinding.risky-admin",
+      "ext_iac_status": "fail",
+      "finding_id": "924a26adfc0274ce63eb9342c6c35ba590e5a237a7271be503392630f47a3e7a",
+      "location": {
+        "end_line": 44,
+        "path": "insecure.yaml",
+        "start_line": 33
+      },
+      "message": "RBAC RoleBinding/ClusterRoleBinding must not bind the cluster-admin ClusterRole.",
+      "rule_id": "KIAC-K8S-012",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "critical",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "0b3dbfc1c42dfcbf31a213690de6ce62ee1fae55b1194786a49ff1c6c3919303",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "Pod.dev.debug-pod",
+      "ext_iac_status": "fail",
+      "finding_id": "932203b3cd10148a4342ac80e096cdaf9bbc1654c47726fafdde148c7d8d94b9",
+      "location": {
+        "end_line": 22,
+        "path": "insecure.yaml",
+        "start_line": 1
+      },
+      "message": "Container image must use an immutable digest or explicit non-latest tag.",
+      "rule_id": "KIAC-K8S-009",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "high",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "low",
+      "envelope_version": "0",
+      "evidence_hash": "0b3dbfc1c42dfcbf31a213690de6ce62ee1fae55b1194786a49ff1c6c3919303",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "Pod.dev.debug-pod",
+      "ext_iac_status": "unknown",
+      "finding_id": "b04dfd6c4da9849e54f1f112ebd392defc0a16add6324dc78181abfc16cdc886",
+      "location": {
+        "end_line": 22,
+        "path": "insecure.yaml",
+        "start_line": 1
+      },
+      "message": "Pod spec must set hostIPC to false.",
+      "rule_id": "KIAC-K8S-007",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "high",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "0b3dbfc1c42dfcbf31a213690de6ce62ee1fae55b1194786a49ff1c6c3919303",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "Pod.dev.debug-pod",
+      "ext_iac_status": "fail",
+      "finding_id": "b3fae9507a225a428d78697f8cd1fc1ee7a910600474fe3c528c06f632d0ca05",
+      "location": {
+        "end_line": 22,
+        "path": "insecure.yaml",
+        "start_line": 1
+      },
+      "message": "Container or pod securityContext must set runAsNonRoot to true.",
+      "rule_id": "KIAC-K8S-003",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "high",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "0b3dbfc1c42dfcbf31a213690de6ce62ee1fae55b1194786a49ff1c6c3919303",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "Pod.dev.debug-pod",
+      "ext_iac_status": "fail",
+      "finding_id": "c7fce2199c285714e0d9e2a4ef1abcfd985bfa80fc2c1b912a467990f6023eff",
+      "location": {
+        "end_line": 22,
+        "path": "insecure.yaml",
+        "start_line": 1
+      },
+      "message": "Pod spec must set hostPID to false.",
+      "rule_id": "KIAC-K8S-006",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "high",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "75344c2eb4331c1db3eef079800e317d19610819c80aab94bd9386739d93c28d",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "ClusterRole.overly-broad",
+      "ext_iac_status": "fail",
+      "finding_id": "cd49155e2bc7a369747fbd026558998427528e608a70f26532bcb11bf165b06c",
+      "location": {
+        "end_line": 31,
+        "path": "insecure.yaml",
+        "start_line": 24
+      },
+      "message": "RBAC Role/ClusterRole rules must not use wildcard '*' in verbs, resources, or apiGroups.",
+      "rule_id": "KIAC-K8S-011",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "critical",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "0b3dbfc1c42dfcbf31a213690de6ce62ee1fae55b1194786a49ff1c6c3919303",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "Pod.dev.debug-pod",
+      "ext_iac_status": "fail",
+      "finding_id": "d60ec4b5dcf7f5ad8b7b89c2a00e29d0bc4b57f92046186b32fca3016795cf3b",
+      "location": {
+        "end_line": 22,
+        "path": "insecure.yaml",
+        "start_line": 1
+      },
+      "message": "Container must set securityContext.privileged to false.",
+      "rule_id": "KIAC-K8S-001",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "high",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    }
+  ],
+  "pack": {
+    "name": "kubernetes-v1",
+    "version": "1.0.0"
+  }
+}

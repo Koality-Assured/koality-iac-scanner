@@ -1,0 +1,284 @@
+{
+  "engine": {
+    "name": "koality-iac-scanner",
+    "version": "0.1.0"
+  },
+  "envelope_version": "0",
+  "ext_iac_pack_version": "1.0.0",
+  "findings": [
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "aa3deab7da455d01f1fded239194da60d3154d0756805e84c3e2eb95f502c30c",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "AWS::EC2::SecurityGroup.OpenSshGroup",
+      "ext_iac_status": "fail",
+      "finding_id": "0ae8540a896563477b973e0b90e767af735907d7bda1bc36adf3f20aa05b3b6b",
+      "location": {
+        "end_line": 36,
+        "path": "stack.yaml",
+        "start_line": 23
+      },
+      "message": "Security group ingress must not allow unrestricted RDP (TCP/3389) from 0.0.0.0/0 or ::/0.",
+      "rule_id": "KIAC-CFN-007",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "high",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "2caeb847b89ad4245349d0abe6ab797409e5877d0dd7fe8b8adc2048fa05c8a7",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "AWS::S3::Bucket.PublicBucket",
+      "ext_iac_status": "fail",
+      "finding_id": "4041a0417ee011bbd7fcad332cd25fac1bceeeb4f5f666be3018d3bcf6f6610b",
+      "location": {
+        "end_line": 23,
+        "path": "stack.yaml",
+        "start_line": 11
+      },
+      "message": "S3 bucket AccessControl must not be PublicRead or PublicReadWrite.",
+      "rule_id": "KIAC-CFN-004",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "high",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "aa3deab7da455d01f1fded239194da60d3154d0756805e84c3e2eb95f502c30c",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "AWS::EC2::SecurityGroup.OpenSshGroup",
+      "ext_iac_status": "fail",
+      "finding_id": "52da79c801c4f77270d3003ea88de8c49d3c09d01782cdef9ec5b129f6b9ec07",
+      "location": {
+        "end_line": 36,
+        "path": "stack.yaml",
+        "start_line": 23
+      },
+      "message": "Security group ingress must not allow unrestricted SSH (TCP/22) from 0.0.0.0/0 or ::/0.",
+      "rule_id": "KIAC-CFN-006",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "high",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "a580499a59938bdcd9c83b8f4c1deeac849028beed09f1e182084466fec256ec",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "AWS::EC2::Volume.UnencryptedVolume",
+      "ext_iac_status": "fail",
+      "finding_id": "7bf21a4ed89cb2734ea7f1f7e3fc570dbaf73b3e8b060b06d10c42272bf959b3",
+      "location": {
+        "end_line": 52,
+        "path": "stack.yaml",
+        "start_line": 46
+      },
+      "message": "EBS volume encryption at rest is not enabled; set Properties.Encrypted to true.",
+      "rule_id": "KIAC-CFN-005",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "high",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "2caeb847b89ad4245349d0abe6ab797409e5877d0dd7fe8b8adc2048fa05c8a7",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "AWS::S3::Bucket.PublicBucket",
+      "ext_iac_status": "fail",
+      "finding_id": "8b4c6dfa30b2bf6ec0e73f2be6d51af3372fd30cbb45581ec251b3f0e2c98c9a",
+      "location": {
+        "end_line": 23,
+        "path": "stack.yaml",
+        "start_line": 11
+      },
+      "message": "S3 bucket PublicAccessBlockConfiguration must set BlockPublicAcls, BlockPublicPolicy, IgnorePublicAcls, and RestrictPublicBuckets to true.",
+      "rule_id": "KIAC-CFN-002",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "high",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "1cd3ebaa9f57feb91c00283fbc103001f429497d787eb475f11a1c62af3f5c98",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "AWS::IAM::Policy.WildcardPolicy",
+      "ext_iac_status": "fail",
+      "finding_id": "9fb4e4e89604b9f9b7f95175d25beffc76fd058fc3e7787dc8465d2f6a3ccb43",
+      "location": {
+        "end_line": 46,
+        "path": "stack.yaml",
+        "start_line": 36
+      },
+      "message": "IAM policy must not grant Allow with wildcard Action ('*' or '*:*') or Allow with NotAction.",
+      "rule_id": "KIAC-CFN-010",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "critical",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "low",
+      "envelope_version": "0",
+      "evidence_hash": "2caeb847b89ad4245349d0abe6ab797409e5877d0dd7fe8b8adc2048fa05c8a7",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "AWS::S3::Bucket.PublicBucket",
+      "ext_iac_status": "unknown",
+      "finding_id": "be26c1a72b2cb0756fe5581b1cb37f0476974f039a5928b5dc3e0274293e9811",
+      "location": {
+        "end_line": 23,
+        "path": "stack.yaml",
+        "start_line": 11
+      },
+      "message": "S3 bucket versioning is not set to Enabled; set Properties.VersioningConfiguration.Status to Enabled.",
+      "rule_id": "KIAC-CFN-001",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "medium",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "low",
+      "envelope_version": "0",
+      "evidence_hash": "2caeb847b89ad4245349d0abe6ab797409e5877d0dd7fe8b8adc2048fa05c8a7",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "AWS::S3::Bucket.PublicBucket",
+      "ext_iac_status": "unknown",
+      "finding_id": "ca6328e062137cc09c4603c7e3d8f5ad0b0894dc8aa1b08514653f66d244cb4d",
+      "location": {
+        "end_line": 23,
+        "path": "stack.yaml",
+        "start_line": 11
+      },
+      "message": "S3 bucket default server-side encryption must configure SSEAlgorithm as AES256, aws:kms, or aws:kms:dsse.",
+      "rule_id": "KIAC-CFN-003",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "high",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "low",
+      "envelope_version": "0",
+      "evidence_hash": "5ecc62f5a8cbdf8a7984e6606484e4a1b39afd960bf63cdbe2c8cd94b630cd4d",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "AWS::CloudTrail::Trail.DynamicTrail",
+      "ext_iac_status": "unknown",
+      "finding_id": "cbbacf4ab2737282955ca992bf251bdc86ed5f90a4add62a234096acbe958bdc",
+      "location": {
+        "end_line": 57,
+        "path": "stack.yaml",
+        "start_line": 52
+      },
+      "message": "CloudTrail trail is not configured as multi-region; set Properties.IsMultiRegionTrail to true.",
+      "rule_id": "KIAC-CFN-009",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "high",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "5ecc62f5a8cbdf8a7984e6606484e4a1b39afd960bf63cdbe2c8cd94b630cd4d",
+      "ext_iac_pack_version": "1.0.0",
+      "ext_iac_resource_address": "AWS::CloudTrail::Trail.DynamicTrail",
+      "ext_iac_status": "fail",
+      "finding_id": "dbdfe5a0841d769316a0ea861551f91200c3bf966385056ee742aa3422efa8a2",
+      "location": {
+        "end_line": 57,
+        "path": "stack.yaml",
+        "start_line": 52
+      },
+      "message": "CloudTrail log file validation is not enabled; set Properties.EnableLogFileValidation to true.",
+      "rule_id": "KIAC-CFN-008",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0.1.0",
+        "name": "koality-iac-scanner",
+        "output_dialect": "koality-iac-scanner",
+        "version": "0.1.0"
+      },
+      "severity": "medium",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    }
+  ],
+  "pack": {
+    "name": "aws-cloudformation-v1",
+    "version": "1.0.0"
+  }
+}

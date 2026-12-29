@@ -1,0 +1,25 @@
+{
+  "checksums": {
+    "CATALOG.md": "92f0a38d385a25ff9c2d8850c6d5c8a160475af92c3ed3effa589cb1e8019708",
+    "rules.json": "ea79bbb816beb0242e6dd2d896ec2dd344c75a11ed1ab0185630a757d4314af0"
+  },
+  "name": "kubernetes-v1",
+  "rules": [
+    "KIAC-K8S-001",
+    "KIAC-K8S-002",
+    "KIAC-K8S-003",
+    "KIAC-K8S-004",
+    "KIAC-K8S-005",
+    "KIAC-K8S-006",
+    "KIAC-K8S-007",
+    "KIAC-K8S-008",
+    "KIAC-K8S-009",
+    "KIAC-K8S-010",
+    "KIAC-K8S-011",
+    "KIAC-K8S-012",
+    "KIAC-K8S-013",
+    "KIAC-K8S-014"
+  ],
+  "schema_version": "0",
+  "version": "1.0.0"
+}

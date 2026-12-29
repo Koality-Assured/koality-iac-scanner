@@ -16,10 +16,10 @@ from iac_scanner.envelope import (
 from iac_scanner.models import IaCModel, Resource, ResourceRule, Rule, RuleStatus
 from iac_scanner.pack import (
     RulePack,
-    default_pack_dir,
+    default_pack_dir_for_dialect,
     load_rule_pack,
 )
-from iac_scanner.parsers.terraform import parse_terraform_directory
+from iac_scanner.parsers.detect import parse_directory
 
 EXIT_CLEAN = 0
 EXIT_FINDINGS = 1
@@ -168,15 +168,20 @@ def scan_directory(
     pack_path: Path | None = None,
     ingested_at: str = EPOCH_SENTINEL,
     offline: bool = False,
+    dialect: str = "auto",
 ) -> tuple[dict[str, Any], int]:
     """Parse ``target_dir``, evaluate loaded rule pack, and return ``(envelope, exit_code)``."""
     _ = offline  # Engine performs zero network calls unconditionally.
     resolved_pack = (
         pack
         if pack is not None
-        else load_rule_pack(pack_path if pack_path is not None else default_pack_dir())
+        else load_rule_pack(
+            pack_path
+            if pack_path is not None
+            else default_pack_dir_for_dialect(dialect)
+        )
     )
-    model = parse_terraform_directory(target_dir)
+    model = parse_directory(target_dir, dialect=dialect)
     return evaluate_model(
         model,
         resolved_pack.rules,
