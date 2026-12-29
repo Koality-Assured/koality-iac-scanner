@@ -15,6 +15,7 @@ requires-python = ">=3.11"
 dependencies = [
     "jsonschema>=4.23,<5",
     "python-hcl2>=8.3,<9",
+    "PyYAML>=6.0,<7",
 ]
 
 [project.urls]
@@ -42,6 +43,8 @@ packages = ["src/iac_scanner"]
 "schemas/findings-envelope-v0.schema.json" = "iac_scanner/schemas/findings-envelope-v0.schema.json"
 "packs/empty-pack" = "iac_scanner/packs/empty-pack"
 "packs/aws-terraform-v1" = "iac_scanner/packs/aws-terraform-v1"
+"packs/aws-cloudformation-v1" = "iac_scanner/packs/aws-cloudformation-v1"
+"packs/kubernetes-v1" = "iac_scanner/packs/kubernetes-v1"
 
 [tool.hatch.build.targets.sdist]
 include = [

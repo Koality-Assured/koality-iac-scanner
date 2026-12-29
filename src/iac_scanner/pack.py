@@ -21,6 +21,8 @@ MANIFEST_FILENAME = "manifest.json"
 SHA256SUMS_FILENAME = "SHA256SUMS"
 RULES_FILENAME = "rules.json"
 DEFAULT_PACK_NAME = "aws-terraform-v1"
+DEFAULT_CFN_PACK_NAME = "aws-cloudformation-v1"
+DEFAULT_K8S_PACK_NAME = "kubernetes-v1"
 EMPTY_PACK_NAME = "empty-pack"
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
@@ -148,6 +150,15 @@ def default_pack_dir() -> Path:
 def default_empty_pack_dir() -> Path:
     """Locate the bundled empty rule pack (``empty-pack``)."""
     return _bundled_pack_dir(EMPTY_PACK_NAME)
+
+
+def default_pack_dir_for_dialect(dialect: str) -> Path:
+    """Locate the default bundled rule pack for the requested IaC dialect."""
+    if dialect == "cloudformation":
+        return _bundled_pack_dir(DEFAULT_CFN_PACK_NAME)
+    if dialect == "kubernetes":
+        return _bundled_pack_dir(DEFAULT_K8S_PACK_NAME)
+    return _bundled_pack_dir(DEFAULT_PACK_NAME)
 
 
 def validate_pack_source_arg(pack_arg: str) -> Path:

@@ -17,7 +17,8 @@ from iac_scanner import EPOCH_SENTINEL, __version__
 from iac_scanner.engine import EXIT_ERROR, scan_directory
 from iac_scanner.envelope import normalize_rfc3339_utc, serialize_envelope
 from iac_scanner.pack import PackError, validate_pack_source_arg
-from iac_scanner.parsers.terraform import ParseError
+from iac_scanner.parsers.detect import VALID_DIALECTS
+from iac_scanner.parsers.errors import ParseError
 from iac_scanner.paths import PathSecurityError
 
 
@@ -43,13 +44,22 @@ def _cmd_scan(argv: Sequence[str]) -> int:
     )
     parser.add_argument(
         "target_dir",
-        help="Directory containing Terraform (.tf / .tf.json) files to scan.",
+        help="Directory containing IaC files (Terraform, CloudFormation, Kubernetes) to scan.",
+    )
+    parser.add_argument(
+        "--dialect",
+        dest="dialect",
+        choices=VALID_DIALECTS,
+        default="auto",
+        help=(
+            "IaC dialect to parse: auto (default), terraform, cloudformation, or kubernetes."
+        ),
     )
     parser.add_argument(
         "--pack",
         dest="pack_path",
         default=None,
-        help="Path to local versioned rule pack directory (defaults to bundled aws-terraform-v1).",
+        help="Path to local versioned rule pack directory (defaults to dialect's bundled pack).",
     )
     parser.add_argument(
         "--out",
@@ -94,6 +104,7 @@ def _cmd_scan(argv: Sequence[str]) -> int:
             pack_path=pack_path,
             ingested_at=ingested_at,
             offline=args.offline,
+            dialect=args.dialect,
         )
         serialized = serialize_envelope(envelope)
         _write_output(args.output_file, serialized)
@@ -103,6 +114,7 @@ def _cmd_scan(argv: Sequence[str]) -> int:
         ParseError,
         PackError,
         PathSecurityError,
+        RecursionError,
         ValueError,
         OSError,
     ) as exc:
@@ -121,8 +133,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if not args or args in (["-h"], ["--help"]):
         print(
-            "usage: koality-iac-scanner scan <dir> [--pack <path>] [--out <file>] "
-            "[--offline] [--ingested-at <iso>]\n"
+            "usage: koality-iac-scanner scan <dir> [--dialect auto|terraform|cloudformation|kubernetes] "
+            "[--pack <path>] [--out <file>] [--offline] [--ingested-at <iso>]\n"
             "       koality-iac-scanner --version\n",
             file=sys.stdout,
         )

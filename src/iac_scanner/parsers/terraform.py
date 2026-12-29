@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +10,12 @@ import hcl2
 from hcl2.utils import SerializationOptions
 from lark.exceptions import LarkError
 
+from iac_scanner.io_safe import FileSafetyError, read_text_utf8_safe
 from iac_scanner.models import IaCModel, Resource
+from iac_scanner.parsers.errors import ParseError
+from iac_scanner.parsers.json_safe import (
+    parse_strict_json,
+)
 from iac_scanner.paths import (
     normalize_relative_posix_path,
     validate_relative_posix_path,
@@ -33,26 +37,6 @@ _META_KEYS = frozenset(
     }
 )
 _SKIP_DIRS = frozenset({".git", ".terraform"})
-MAX_JSON_DEPTH = 512
-
-
-class ParseError(ValueError):
-    """Raised when an IaC file cannot be parsed or violates structural expectations."""
-
-
-def _reject_json_constant(token: str) -> Any:
-    """Reject non-RFC-8259 JSON constants (NaN, Infinity, -Infinity)."""
-    raise ParseError(f"Non-standard JSON constant not allowed: {token!r}")
-
-
-def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    """Reject duplicate object keys in JSON (including Unicode-escaped collisions)."""
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ParseError(f"Duplicate JSON object key not allowed: {key!r}")
-        result[key] = value
-    return result
 
 
 def _strip_meta(value: Any) -> Any:
@@ -211,22 +195,6 @@ def _compute_json_object_lines(text: str) -> dict[tuple[str, str], tuple[int, in
     return spans
 
 
-def _validate_json_finite(value: Any, rel_path: str) -> None:
-    """Reject NaN/Infinity values anywhere in parsed data (iteratively)."""
-    stack: list[Any] = [value]
-    while stack:
-        current = stack.pop()
-        if isinstance(current, float) and not math.isfinite(current):
-            raise ParseError(
-                f"{rel_path}: non-finite float value not allowed: {current!r}"
-            )
-        if isinstance(current, dict):
-            stack.extend(current.keys())
-            stack.extend(current.values())
-        elif isinstance(current, list):
-            stack.extend(current)
-
-
 def _extract_resources_from_hcl(data: dict[str, Any], rel_path: str) -> list[Resource]:
     """Extract normalized Resource records from python-hcl2 parsed dict."""
     raw_blocks = data.get("resource")
@@ -352,53 +320,13 @@ def parse_hcl_text(text: str, rel_path: str) -> list[Resource]:
     return _extract_resources_from_hcl(parsed, validated_path)
 
 
-def _check_json_depth(
-    text: str, rel_path: str, max_depth: int = MAX_JSON_DEPTH
-) -> None:
-    """Reject excessively nested JSON objects/arrays before parsing (OS-independent)."""
-    depth = 0
-    in_string = False
-    escaped = False
-    for ch in text:
-        if in_string:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_string = False
-            continue
-        if ch == '"':
-            in_string = True
-        elif ch in "{[":
-            depth += 1
-            if depth > max_depth:
-                raise ParseError(
-                    f"{rel_path}: excessive JSON nesting (exceeds max depth {max_depth})"
-                )
-        elif ch in "}]":
-            if depth > 0:
-                depth -= 1
-
-
 def parse_tf_json_text(text: str, rel_path: str) -> list[Resource]:
     """Parse Terraform .tf.json text strictly per RFC 8259 into normalized Resource objects."""
     validated_path = validate_relative_posix_path(rel_path)
-    _check_json_depth(text, validated_path)
-    try:
-        parsed = json.loads(
-            text,
-            parse_constant=_reject_json_constant,
-            object_pairs_hook=_reject_duplicate_json_keys,
-        )
-    except ParseError:
-        raise
-    except (json.JSONDecodeError, ValueError, RecursionError) as exc:
-        raise ParseError(f"{validated_path}: malformed JSON: {exc}") from exc
+    parsed = parse_strict_json(text, validated_path)
     if not isinstance(parsed, dict):
         raise ParseError(f"{validated_path}: expected top-level JSON object")
     try:
-        _validate_json_finite(parsed, validated_path)
         spans = _compute_json_object_lines(text)
     except RecursionError as exc:
         raise ParseError(f"{validated_path}: excessive JSON nesting: {exc}") from exc
@@ -407,11 +335,10 @@ def parse_tf_json_text(text: str, rel_path: str) -> list[Resource]:
 
 def parse_terraform_file(path: Path, root: Path) -> list[Resource]:
     """Parse a single .tf or .tf.json file contained within ``root``."""
-    rel_path = normalize_relative_posix_path(path, root)
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ParseError(f"{rel_path}: failed to read file: {exc}") from exc
+        rel_path, text = read_text_utf8_safe(path, root)
+    except FileSafetyError as exc:
+        raise ParseError(str(exc)) from exc
 
     if rel_path.endswith(".tf.json"):
         return parse_tf_json_text(text, rel_path)
